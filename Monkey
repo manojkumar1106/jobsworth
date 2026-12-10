@@ -1,19 +1,30 @@
-@Override
-public List<Map<String, Object>> getRentalAmenities(TicketRequest req) {
-    List<Map<String, Object>> flatRows = rentalAmenityDao.getRentalAmenities(req);
-
-    Map<Object, List<Map<String, Object>>> rowsByLocation = flatRows.stream()
-            .collect(Collectors.groupingBy(r -> r.get("locationId"), LinkedHashMap::new, Collectors.toList()));
-
-    List<Map<String, Object>> response = new ArrayList<>();
-    rowsByLocation.forEach((locationId, rows) -> {
-        Map<String, Object> group = new LinkedHashMap<>();
-        group.put("locationId", locationId);
-        group.put("locationName", rows.get(0).get("locationName"));
-        group.put("amenities", rows.stream()
-                .map(r -> Map.of("amenityId", r.get("amenityId"), "amenityName", r.get("amenityName")))
-                .toList());
-        response.add(group);
-    });
-    return response;
+LocalDateTime prefStart = req.getPreferredRentalStartAt();
+LocalDateTime prefEnd = req.getPreferredRentalEndAt();
+if (prefStart != null && prefEnd != null && !prefEnd.isAfter(prefStart)) {
+    throw new BadRequestException("preferredRentalEndAt must be after preferredRentalStartAt");
 }
+if (prefStart != null) {
+    rejectDstGap(prefStart, "preferredRentalStartAt", req.getTimezone());
+    req.setPreferredRentalStartAt(TimezoneConverter.toUtc(prefStart, req.getTimezone()).toLocalDateTime());
+}
+if (prefEnd != null) {
+    rejectDstGap(prefEnd, "preferredRentalEndAt", req.getTimezone());
+    req.setPreferredRentalEndAt(TimezoneConverter.toUtc(prefEnd, req.getTimezone()).toLocalDateTime());
+}
+
+
+
+params.put("p_Preferred_Rental_Start_At", req.getPreferredRentalStartAt());
+params.put("p_Preferred_Rental_End_At", req.getPreferredRentalEndAt());
+
+
+
+
+preferredRentalStartAt: String
+preferredRentalEndAt: String
+
+
+
+
+preferredRentalStartAt: optionalString,
+preferredRentalEndAt: optionalString,
