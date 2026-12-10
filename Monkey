@@ -8,36 +8,32 @@ public void upsertRentalBooking(TicketRequest req) {
 
     LocalDateTime start = req.getRentalStartAt();
     LocalDateTime end = req.getRentalEndAt();
-    LocalDateTime prefStart = req.getPreferredRentalStartAt();
-    LocalDateTime prefEnd = req.getPreferredRentalEndAt();
+    LocalDateTime prefStart = req.getPreferredStartDate();
+    LocalDateTime prefEnd = req.getPreferredEndDate();
 
+    if (prefStart == null || prefEnd == null) {
+        throw new BadRequestException("preferredStartDate and preferredEndDate are required");
+    }
     if ((start == null) != (end == null)) {
         throw new BadRequestException("rentalStartAt and rentalEndAt must be sent together");
     }
-    if ((prefStart == null) != (prefEnd == null)) {
-        throw new BadRequestException("preferredRentalStartAt and preferredRentalEndAt must be sent together");
-    }
-    if (req.getRentalBookingId() == null && start == null && prefStart == null) {
-        throw new BadRequestException("Either preferred start/end or rental start/end is required");
+    if (!prefEnd.isAfter(prefStart)) {
+        throw new BadRequestException("preferredEndDate must be after preferredStartDate");
     }
     if (start != null && !end.isAfter(start)) {
         throw new BadRequestException("rentalEndAt must be after rentalStartAt");
     }
-    if (prefStart != null && !prefEnd.isAfter(prefStart)) {
-        throw new BadRequestException("preferredRentalEndAt must be after preferredRentalStartAt");
-    }
+
+    rejectDstGap(prefStart, "preferredStartDate", req.getTimezone());
+    rejectDstGap(prefEnd, "preferredEndDate", req.getTimezone());
+    req.setPreferredStartDate(TimezoneConverter.toUtc(prefStart, req.getTimezone()).toLocalDateTime());
+    req.setPreferredEndDate(TimezoneConverter.toUtc(prefEnd, req.getTimezone()).toLocalDateTime());
 
     if (start != null) {
         rejectDstGap(start, "rentalStartAt", req.getTimezone());
         rejectDstGap(end, "rentalEndAt", req.getTimezone());
         req.setRentalStartAt(TimezoneConverter.toUtc(start, req.getTimezone()).toLocalDateTime());
         req.setRentalEndAt(TimezoneConverter.toUtc(end, req.getTimezone()).toLocalDateTime());
-    }
-    if (prefStart != null) {
-        rejectDstGap(prefStart, "preferredRentalStartAt", req.getTimezone());
-        rejectDstGap(prefEnd, "preferredRentalEndAt", req.getTimezone());
-        req.setPreferredRentalStartAt(TimezoneConverter.toUtc(prefStart, req.getTimezone()).toLocalDateTime());
-        req.setPreferredRentalEndAt(TimezoneConverter.toUtc(prefEnd, req.getTimezone()).toLocalDateTime());
     }
 
     rentalAmenityDao.upsertRentalBooking(req);
