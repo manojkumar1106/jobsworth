@@ -1,6 +1,14 @@
-Seat Map Templates & Builder:
-• Users can create a seat map and save/use it as a template to start new seat maps and customize as needed.
-• Seat map state is serializable (JSON snippet) to support saving, duplicating, and import/export.
-• Builder supports core layout concepts: floors (key/name), sections (seat groupings), areas (non-seat spaces like sound/equipment), zones (section groupings), rows, seats, and non-interactive shapes/text/icons/images.
-• Rows, Seats & Accessibility:
-• Seats are organized within rows (including position, labeling, and numbering) and support seat attributes/accessibility flags (such as wheelchair accessibility, companion seating, ASL/interpreter, swing-arm/flex seats, and restricted view).
+Location (the theatre)
+ └── Amenity (a hall/room)
+      └── Production (a show)
+           └── uses a Seat Map
+
+Seat Map (the floor plan)
+ ├── Floor        (1st floor, 2nd floor)
+ ├── Zone         (Orchestra, Balcony)
+ │    ├── Section (Left, Center, Right)
+ │    │    └── Row   (Row A, Row B)
+ │    │         └── Seat (A1, A2, A3)
+ │    └── Area    (blocked space, no seats)
+ ├── Shape        (stage, text, lines, icons)
+ └── Price Category (Gold, Silver)
