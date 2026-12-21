@@ -1,124 +1,230 @@
-# usp_Get_Production_Details (client / admin, JWT session key)
+# Two more Production APIs (client / admin, JWT)
+Same classes as before: ProductionController (/api/v1/productions), IProductionService, ProductionService, ProductionDao,
+TicketRequest (locationFunctionId and productionId already exist), production typeDefs / validator / service.ts / resolvers.
 
-Proc params: p_Session_Key, p_Production_Id, p_Result_Code (OUT)
-Returns ONE row: Production_Id, Production_Name, Production_Type_Id, Production_Type_Name, Production_Description, Duration (TIME), Is_Active
-Result codes: 1 ok, -2 session, -3 permission, -4 parameter (null id / id does not exist), -1 unhandled.
-Duration is a plain TIME, so no timezone conversion.
+=====================================================================
+# A) usp_Get_Productions_For_Amenity  ->  POST /api/v1/productions/amenity-list
+=====================================================================
+Params: p_Session_Key, p_Location_Function_Id. Returns flat rows (Location_Id, Location_Name, Parent_Location_Id, Position,
+Production_Id, Production_Name): the amenity's location plus all its ancestors, with the productions of each.
+We group by location (same idea as the rental amenities list):
+[{ locationId, locationName, productions: [{ productionId, productionName }] }]
 
-Add to the same Production classes (base path /api/v1/productions). TicketRequest: `productionId` is already added for the upsert.
-
----------------------------------------------------------------
-## 1. ProductionController  (add method)
----------------------------------------------------------------
+## Controller
 ```java
-@Operation(summary = "Get Production Details")
-@PostMapping("/details")
-public ApiResponse<Map<String, Object>> getProductionDetails(@RequestBody TicketRequest req,
-                                                            @AuthenticationPrincipal Jwt jwt) {
+@Operation(summary = "Get Productions For Amenity")
+@PostMapping("/amenity-list")
+public ApiResponse<List<Map<String, Object>>> getProductionsForAmenity(@RequestBody TicketRequest req,
+                                                                      @AuthenticationPrincipal Jwt jwt) {
     if (jwt != null) {
         req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
     }
-    return ApiResponse.success("Production Details", productionService.getProductionDetails(req));
+    return ApiResponse.success("Productions For Amenity", productionService.getProductionsForAmenity(req));
 }
 ```
 
----------------------------------------------------------------
-## 2. IProductionService  (add line)
----------------------------------------------------------------
+## IProductionService
 ```java
-Map<String, Object> getProductionDetails(TicketRequest req);
+List<Map<String, Object>> getProductionsForAmenity(TicketRequest req);
 ```
 
----------------------------------------------------------------
-## 3. ProductionService  (add method)
----------------------------------------------------------------
+## ProductionService   (imports: java.util.LinkedHashMap, ArrayList, List, Map)
 ```java
 @Override
-public Map<String, Object> getProductionDetails(TicketRequest req) {
-    log.info("Getting production details for productionId: {}", req.getProductionId());
-    List<Map<String, Object>> rows = productionDao.getProductionDetails(req);
-    return rows.isEmpty() ? null : rows.get(0);   // one production -> one row; read-only, so no @Transactional
+public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
+    log.info("Getting productions for amenity, locationFunctionId: {}", req.getLocationFunctionId());
+    List<Map<String, Object>> rows = productionDao.getProductionsForAmenity(req);
+
+    Map<Object, Map<String, Object>> grouped = new LinkedHashMap<>();   // keeps proc order (Position, Location_Name)
+    for (Map<String, Object> row : rows) {
+        Object locationId = row.get("locationId");
+        Map<String, Object> location = grouped.get(locationId);
+        if (location == null) {
+            location = new LinkedHashMap<>();
+            location.put("locationId", locationId);
+            location.put("locationName", row.get("locationName"));
+            location.put("productions", new ArrayList<Map<String, Object>>());
+            grouped.put(locationId, location);
+        }
+        Map<String, Object> production = new LinkedHashMap<>();
+        production.put("productionId", row.get("productionId"));
+        production.put("productionName", row.get("productionName"));
+        ((List<Map<String, Object>>) location.get("productions")).add(production);
+    }
+    return new ArrayList<>(grouped.values());
+}
+```
+(Add `@SuppressWarnings("unchecked")` on the method if the IDE warns about the cast. Key names assume your executeList
+returns camelCase keys like the other APIs, e.g. "productionId", "duration". If yours return Location_Id style, adjust the keys.)
+
+## ProductionDao
+```java
+// client1.usp_Get_Productions_For_Amenity
+public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("p_Session_Key", req.getSessionKey());
+    params.put("p_Location_Function_Id", req.getLocationFunctionId());
+    return executeList("usp_Get_Productions_For_Amenity", params);
 }
 ```
 
----------------------------------------------------------------
-## 4. ProductionDao  (add method)
----------------------------------------------------------------
+## GraphQL typeDefs
+```ts
+input GetProductionsForAmenity {
+  locationFunctionId: Int!
+}
+// inside Query:
+getProductionsForAmenity(request: GetProductionsForAmenity!): SessionResponse
+```
+
+## Validator
+```ts
+export const getProductionsForAmenityRules: Record<string, FieldRule> = {
+  locationFunctionId: requiredInteger,
+};
+```
+
+## service.ts
+```ts
+export async function getProductionsForAmenity(request: any, context: any) {
+  return await callProductionData("POST", "/amenity-list", request, context, getProductionsForAmenityRules);
+}
+```
+
+## Resolver (inside Query)
+```ts
+getProductionsForAmenity: async (_: any, { request }: any, ctx: any) => {
+  ctx.logger.info("Get Productions For Amenity", { locationFunctionId: request?.locationFunctionId });
+  return await getProductionsForAmenity(request, ctx);
+},
+```
+
+## Sample
+query ($request: GetProductionsForAmenity!) { getProductionsForAmenity(request: $request) { success message data } }
+Variables: { "request": { "locationFunctionId": 25 } }
+data: [ { "locationId": 4, "locationName": "Planetarium", "productions": [ { "productionId": 12, "productionName": "Dino Show" } ] },
+        { "locationId": 1, "locationName": "Main Museum",  "productions": [ ... ] } ]
+
+
+=====================================================================
+# B) usp_Remove_Production  ->  POST /api/v1/productions/remove
+=====================================================================
+Params: p_Session_Key, p_Production_Id. Soft delete (Is_Active = 0, Delete_Dttm). No result set, so executeVoid.
+Result codes: 1 ok, -2 session, -4 production does not exist. Write operation, so @Transactional.
+
+## Controller
 ```java
-// client1.usp_Get_Production_Details
-public List<Map<String, Object>> getProductionDetails(TicketRequest req) {
+@Operation(summary = "Remove Production")
+@PostMapping("/remove")
+public ApiResponse<Void> removeProduction(@RequestBody TicketRequest req, @AuthenticationPrincipal Jwt jwt) {
+    if (jwt != null) {
+        req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
+    }
+    productionService.removeProduction(req);
+    return ApiResponse.success("Production Removed", null);
+}
+```
+
+## IProductionService
+```java
+void removeProduction(TicketRequest req);
+```
+
+## ProductionService
+```java
+@Override
+@Transactional
+public void removeProduction(TicketRequest req) {
+    log.info("Removing production: {}", req.getProductionId());
+    productionDao.removeProduction(req);
+}
+```
+
+## ProductionDao
+```java
+// client1.usp_Remove_Production
+public void removeProduction(TicketRequest req) {
     Map<String, Object> params = new HashMap<>();
     params.put("p_Session_Key", req.getSessionKey());
     params.put("p_Production_Id", req.getProductionId());
-    return executeList("usp_Get_Production_Details", params);
+    executeVoid("usp_Remove_Production", params);
 }
 ```
 
----------------------------------------------------------------
-## 5. GraphQL typeDefs  (add input + query line)
----------------------------------------------------------------
+## GraphQL typeDefs
 ```ts
-input GetProductionDetails {
+input RemoveProduction {
   productionId: Int!
 }
-
-type Query {
-  getProductionDetails(request: GetProductionDetails!): SessionResponse
-}
+// inside Mutation:
+removeProduction(request: RemoveProduction!): SessionResponse
 ```
-(use `extend type Query` if your production typeDefs file extends the root types)
 
----------------------------------------------------------------
-## 6. productionValidator.ts  (add rules)
----------------------------------------------------------------
+## Validator
 ```ts
-export const getProductionDetailsRules: Record<string, FieldRule> = {
+export const removeProductionRules: Record<string, FieldRule> = {
   productionId: requiredInteger,
 };
 ```
 
----------------------------------------------------------------
-## 7. productionService.ts  (add import + function)
----------------------------------------------------------------
+## service.ts
 ```ts
-import { getProductionDetailsRules } from "../../schema/production/validators/productionValidator"; // adjust path
-
-export async function getProductionDetails(request: any, context: any) {
-  return await callProductionData("POST", "/details", request, context, getProductionDetailsRules);
+export async function removeProduction(request: any, context: any) {
+  return await callProductionData("POST", "/remove", request, context, removeProductionRules);
 }
 ```
 
----------------------------------------------------------------
-## 8. production resolvers.ts  (add inside Query: { })
----------------------------------------------------------------
+## Resolver (inside Mutation)
 ```ts
-getProductionDetails: async (_: any, { request }: any, ctx: any) => {
-  ctx.logger.info("Get Production Details", { productionId: request?.productionId });
-  return await getProductionDetails(request, ctx);
+removeProduction: async (_: any, { request }: any, ctx: any) => {
+  ctx.logger.info("Remove Production", { productionId: request?.productionId });
+  return await removeProduction(request, ctx);
 },
 ```
-(also add `getProductionDetails` to the import from productionService)
 
----------------------------------------------------------------
-## Sample query
----------------------------------------------------------------
-```graphql
-query ($request: GetProductionDetails!) {
-  getProductionDetails(request: $request) { success message data }
-}
-```
+## Sample
+mutation ($request: RemoveProduction!) { removeProduction(request: $request) { success message } }
 Variables: { "request": { "productionId": 12 } }
 
-Expected data:
-{ "productionId": 12, "productionName": "Dino Show", "productionTypeId": 1, "productionTypeName": "Planetarium",
-  "productionDescription": "Planetarium show", "duration": "01:30:00", "isActive": true }
 
----------------------------------------------------------------
-## Proc notes for the DB team
----------------------------------------------------------------
-- Line ~47: `WHERE LocFun.Location_Function_Id = p_Location_Function_Id` - this proc has no such parameter, so the call
-  fails with "Unknown column 'p_Location_Function_Id'" (result -1). The join to Location_Function is not needed for a
-  lookup by Production_Id; either drop it and filter `WHERE Pro.Production_Id = p_Production_Id AND Pro.Delete_Dttm IS NULL`,
-  or compare against `@Location_Function_Id`.
-- Permission check uses `@Location_Function_Id` (session variable) which is never set from the production's own
-  Location_Function_Id in this proc; load it from Production first, then check permission.
+=====================================================================
+# Proc notes for the DB team
+=====================================================================
+usp_Get_Productions_For_Amenity
+- `SELECT ... INTO @Location_Id` with no matching row does NOT error, it keeps the OLD @Location_Id from a previous call on the
+  same pooled connection, so you can get another location's data. Add `SET @Location_Id = NULL;` before it and
+  `IF @Location_Id IS NULL THEN SET p_Result_Code = -4; LEAVE TRY_PROC; END IF;`.
+- No permission check (-3) unlike the other procs; add sys_Check_Session_Permission if this should be restricted.
+- Locations with no enabled productions do not appear (inner joins), which is fine for the UI list.
+
+usp_Remove_Production
+- No permission check (-3): any valid session can delete any production, even from another location. Add
+  sys_Check_Session_Permission using the production's Location_Function_Id.
+- It does not check whether the production is used by schedules/bookings; decide if removal should be blocked then.
+- Already-removed id returns -4 "does not exist" (not idempotent), so the UI should treat -4 as "already removed".
+
+
+
+@Override
+@SuppressWarnings("unchecked")
+public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
+    log.info("Getting productions for amenity, locationFunctionId: {}", req.getLocationFunctionId());
+    List<Map<String, Object>> rows = productionDao.getProductionsForAmenity(req);
+
+    Map<Object, Map<String, Object>> grouped = new LinkedHashMap<>();
+    for (Map<String, Object> row : rows) {
+        Map<String, Object> location = grouped.computeIfAbsent(row.get("locationId"), id -> {
+            Map<String, Object> loc = new LinkedHashMap<>();
+            loc.put("locationId", id);
+            loc.put("locationName", row.get("locationName"));
+            loc.put("productions", new ArrayList<Map<String, Object>>());
+            return loc;
+        });
+
+        Map<String, Object> production = new LinkedHashMap<>();
+        production.put("productionId", row.get("productionId"));
+        production.put("productionName", row.get("productionName"));
+        ((List<Map<String, Object>>) location.get("productions")).add(production);
+    }
+    return new ArrayList<>(grouped.values());
+}
