@@ -1,14 +1,207 @@
-Location (the theatre)
- └── Amenity (a hall/room)
-      └── Production (a show)
-           └── uses a Seat Map
+# usp_Upsert_Production (client / admin, JWT session key)
 
-Seat Map (the floor plan)
- ├── Floor        (1st floor, 2nd floor)
- ├── Zone         (Orchestra, Balcony)
- │    ├── Section (Left, Center, Right)
- │    │    └── Row   (Row A, Row B)
- │    │         └── Seat (A1, A2, A3)
- │    └── Area    (blocked space, no seats)
- ├── Shape        (stage, text, lines, icons)
- └── Price Category (Gold, Silver)
+Proc params: p_Session_Key, p_Location_Function_Id, p_Production_Id, p_Production_Name(100), p_Production_Description(500),
+p_Duration (TIME), p_Production_Type_Id, p_Is_Active (BIT), p_Result_Code (OUT)
+Required by proc: locationFunctionId, productionName, isActive.
+Returns one row: `Production_Id` (new id on insert, the same id when p_Production_Id was sent) -> executeList, like parking upsert.
+Result codes: 1 ok, -2 session, -3 permission, -4 parameter (bad function id / duplicate name), -1 unhandled (see Log_Details).
+No date/time-of-day-with-zone columns: Duration is a plain TIME (length of a production), so no timezone conversion.
+
+New classes, same style as RentalAmenity* / ParkingAmenity*. Base path /api/v1/productions.
+Check TicketRequest first: `isActive` and `productionTypeId` may already exist (schedules use isActive).
+
+---------------------------------------------------------------
+## 0. TicketRequest  (add only what is missing)
+---------------------------------------------------------------
+```java
+private Integer productionId;
+private String productionName;
+private String productionDescription;
+private String duration;            // "HH:mm:ss" - String avoids Jackson LocalTime config; MySQL casts it to TIME
+private Integer productionTypeId;
+private Boolean isActive;           // getter = getIsActive()
+// already exist: sessionKey, locationFunctionId
+```
+
+---------------------------------------------------------------
+## 1. ProductionController   (new)
+---------------------------------------------------------------
+```java
+package com.hlt.api.controller;   // adjust to your package
+
+@RestController
+@RequestMapping("/api/v1/productions")
+@RequiredArgsConstructor
+public class ProductionController {
+
+    private final IProductionService productionService;
+
+    @Operation(summary = "Create / Update Production")
+    @PostMapping("/upsert")
+    public ApiResponse<Map<String, Object>> upsertProduction(@RequestBody TicketRequest req,
+                                                            @AuthenticationPrincipal Jwt jwt) {
+        if (jwt != null) {
+            req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
+        }
+        return ApiResponse.success("Production Saved", productionService.upsertProduction(req));
+    }
+}
+```
+
+---------------------------------------------------------------
+## 2. IProductionService   (new)
+---------------------------------------------------------------
+```java
+package com.hlt.api.service;
+
+public interface IProductionService {
+    Map<String, Object> upsertProduction(TicketRequest req);
+}
+```
+
+---------------------------------------------------------------
+## 3. ProductionService   (new)
+---------------------------------------------------------------
+```java
+package com.hlt.api.service.serviceimpl;   // same package as RentalAmenityService
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ProductionService implements IProductionService {
+
+    private final ProductionDao productionDao;
+
+    @Override
+    @Transactional
+    public Map<String, Object> upsertProduction(TicketRequest req) {
+        log.info("Upserting production: productionId: {}, locationFunctionId: {}",
+                req.getProductionId(), req.getLocationFunctionId());
+        List<Map<String, Object>> rows = productionDao.upsertProduction(req);
+        return rows.isEmpty() ? null : rows.get(0);   // { productionId: 123 }
+    }
+}
+```
+
+---------------------------------------------------------------
+## 4. ProductionDao   (new, extends BaseDao)
+---------------------------------------------------------------
+```java
+@Repository
+public class ProductionDao extends BaseDao {
+
+    // client1.usp_Upsert_Production
+    public List<Map<String, Object>> upsertProduction(TicketRequest req) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("p_Session_Key", req.getSessionKey());
+        params.put("p_Location_Function_Id", req.getLocationFunctionId());
+        params.put("p_Production_Id", req.getProductionId());
+        params.put("p_Production_Name", req.getProductionName());
+        params.put("p_Production_Description", req.getProductionDescription());
+        params.put("p_Duration", req.getDuration());
+        params.put("p_Production_Type_Id", req.getProductionTypeId());
+        params.put("p_Is_Active", req.getIsActive());
+        return executeList("usp_Upsert_Production", params);   // same list method as the parking upsert
+    }
+}
+```
+Copy the constructor / annotations from RentalAmenityDao.
+
+---------------------------------------------------------------
+## 5. GraphQL typeDefs   (new folder src/schema/production/typeDefs.ts)
+---------------------------------------------------------------
+```ts
+export const productionTypeDefs = `
+  input UpsertProduction {
+    locationFunctionId: Int!
+    productionId: Int
+    productionName: String!
+    productionDescription: String
+    duration: String
+    productionTypeId: Int
+    isActive: Boolean!
+  }
+
+  extend type Mutation {
+    upsertProduction(request: UpsertProduction!): SessionResponse
+  }
+`;
+```
+Use the same style as your other typeDefs (if they declare `type Mutation { ... }` in each file, copy that; use `extend`
+only if your schema already defines the root type elsewhere). `duration` is "HH:mm:ss" (e.g. "01:30:00").
+
+---------------------------------------------------------------
+## 6. productionValidator.ts   (new, validators folder)
+---------------------------------------------------------------
+```ts
+import { FieldRule } from "../../../utils/commonValidator";   // adjust path
+// requiredInteger / optionalInteger / requiredString / optionalString / requiredBoolean: import from where your other validators get them
+
+export const upsertProductionRules: Record<string, FieldRule> = {
+  locationFunctionId: requiredInteger,
+  productionId: optionalInteger,
+  productionName: requiredString,
+  productionDescription: optionalString,
+  duration: optionalString,
+  productionTypeId: optionalInteger,
+  isActive: requiredBoolean,
+};
+```
+
+---------------------------------------------------------------
+## 7. productionService.ts   (new, src/service/production/)
+---------------------------------------------------------------
+```ts
+// copy callRentalAmenityData from rentalAmenityService.ts, rename to callProductionData,
+// and change its base URL to  .../api/v1/productions
+
+import { upsertProductionRules } from "../../schema/production/validators/productionValidator"; // adjust
+
+export async function upsertProduction(request: any, context: any) {
+  return await callProductionData("POST", "/upsert", request, context, upsertProductionRules);
+}
+```
+
+---------------------------------------------------------------
+## 8. resolvers.ts   (new, src/schema/production/resolvers.ts)
+---------------------------------------------------------------
+```ts
+import { upsertProduction } from "../../service/production/productionService";
+
+export const productionResolvers = {
+  Mutation: {
+    upsertProduction: async (_: any, { request }: any, ctx: any) => {
+      ctx.logger.info("Upsert Production", { productionId: request?.productionId });
+      return await upsertProduction(request, ctx);
+    },
+  },
+};
+```
+Register `productionTypeDefs` and `productionResolvers` in your schema index (src/schema/index.ts), the same way the
+rentals typeDefs/resolvers are merged.
+
+---------------------------------------------------------------
+## Sample mutation
+---------------------------------------------------------------
+```graphql
+mutation ($request: UpsertProduction!) {
+  upsertProduction(request: $request) { success message data }
+}
+```
+Variables:
+{ "request": { "locationFunctionId": 987, "productionName": "Dino Show", "productionDescription": "Planetarium show",
+               "duration": "01:30:00", "productionTypeId": 1, "isActive": true } }
+Response data: { "productionId": 12 }
+
+---------------------------------------------------------------
+## Proc notes for the DB team
+---------------------------------------------------------------
+- Line ~35: `Location_Function_Id = p_Location_Function-Id` has a hyphen (it reads `p_Location_Function - Id`), which is
+  an unknown column at runtime. It should be `p_Location_Function_Id`.
+- It is called upsert but only INSERTs: sending p_Production_Id inserts another row and returns the old id. Add an
+  UPDATE branch for IF p_Production_Id IS NOT NULL.
+- Duplicate name check: `Production_Id <> p_Production_Id` is NULL when p_Production_Id is NULL, so duplicate names
+  are allowed on create. Use `(p_Production_Id IS NULL OR Production_Id <> p_Production_Id)`.
+- The `Function_Type_Id = 25` check is marked as testing only; remove it once the FE is live.
+- p_Production_Type_Id is not validated for NULL or existence.
+- Permission check uses `@Location_Function_Id`, not `p_Location_Function_Id` (same issue as the other procs).
