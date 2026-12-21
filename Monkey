@@ -1,25 +1,24 @@
-# usp_Get_Location_Productions (client / admin, JWT session key)
+# usp_Get_Production_Details (client / admin, JWT session key)
 
-Proc params: p_Session_Key, p_Location_Function_Id, p_Result_Code (OUT)
-Returns a LIST of rows: Production_Id, Production_Name, Production_Type_Id, Production_Type_Name, Duration (TIME), Is_Active
-Result codes: 1 ok, -2 session, -3 permission, -4 parameter, -1 unhandled (see Log_Details).
-Duration is a plain TIME (no timezone), so there is no UTC/local conversion; it is only turned into "HH:mm:ss" text.
+Proc params: p_Session_Key, p_Production_Id, p_Result_Code (OUT)
+Returns ONE row: Production_Id, Production_Name, Production_Type_Id, Production_Type_Name, Production_Description, Duration (TIME), Is_Active
+Result codes: 1 ok, -2 session, -3 permission, -4 parameter (null id / id does not exist), -1 unhandled.
+Duration is a plain TIME, so no timezone conversion.
 
-Add the code below to the Production classes created for usp_Upsert_Production (base path /api/v1/productions).
-TicketRequest: locationFunctionId already exists - nothing to add.
+Add to the same Production classes (base path /api/v1/productions). TicketRequest: `productionId` is already added for the upsert.
 
 ---------------------------------------------------------------
 ## 1. ProductionController  (add method)
 ---------------------------------------------------------------
 ```java
-@Operation(summary = "Get Location Productions")
-@PostMapping("/list")
-public ApiResponse<List<Map<String, Object>>> getLocationProductions(@RequestBody TicketRequest req,
-                                                                    @AuthenticationPrincipal Jwt jwt) {
+@Operation(summary = "Get Production Details")
+@PostMapping("/details")
+public ApiResponse<Map<String, Object>> getProductionDetails(@RequestBody TicketRequest req,
+                                                            @AuthenticationPrincipal Jwt jwt) {
     if (jwt != null) {
         req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
     }
-    return ApiResponse.success("Productions", productionService.getLocationProductions(req));
+    return ApiResponse.success("Production Details", productionService.getProductionDetails(req));
 }
 ```
 
@@ -27,7 +26,7 @@ public ApiResponse<List<Map<String, Object>>> getLocationProductions(@RequestBod
 ## 2. IProductionService  (add line)
 ---------------------------------------------------------------
 ```java
-List<Map<String, Object>> getLocationProductions(TicketRequest req);
+Map<String, Object> getProductionDetails(TicketRequest req);
 ```
 
 ---------------------------------------------------------------
@@ -35,55 +34,46 @@ List<Map<String, Object>> getLocationProductions(TicketRequest req);
 ---------------------------------------------------------------
 ```java
 @Override
-public List<Map<String, Object>> getLocationProductions(TicketRequest req) {
-    log.info("Getting productions for locationFunctionId: {}", req.getLocationFunctionId());
-    List<Map<String, Object>> rows = productionDao.getLocationProductions(req);
-    for (Map<String, Object> row : rows) {
-        Object duration = row.get("duration");          // TIME -> "HH:mm:ss" (LocalTime.toString() would drop the seconds)
-        if (duration != null) {
-            row.put("duration", duration instanceof LocalTime t
-                    ? t.format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-                    : duration.toString());              // java.sql.Time.toString() is already HH:mm:ss
-        }
-    }
-    return rows;                                          // read-only, so no @Transactional
+public Map<String, Object> getProductionDetails(TicketRequest req) {
+    log.info("Getting production details for productionId: {}", req.getProductionId());
+    List<Map<String, Object>> rows = productionDao.getProductionDetails(req);
+    return rows.isEmpty() ? null : rows.get(0);   // one production -> one row; read-only, so no @Transactional
 }
 ```
-Imports: `java.time.LocalTime`, `java.time.format.DateTimeFormatter`.
 
 ---------------------------------------------------------------
 ## 4. ProductionDao  (add method)
 ---------------------------------------------------------------
 ```java
-// client1.usp_Get_Location_Productions
-public List<Map<String, Object>> getLocationProductions(TicketRequest req) {
+// client1.usp_Get_Production_Details
+public List<Map<String, Object>> getProductionDetails(TicketRequest req) {
     Map<String, Object> params = new HashMap<>();
     params.put("p_Session_Key", req.getSessionKey());
-    params.put("p_Location_Function_Id", req.getLocationFunctionId());
-    return executeList("usp_Get_Location_Productions", params);
+    params.put("p_Production_Id", req.getProductionId());
+    return executeList("usp_Get_Production_Details", params);
 }
 ```
 
 ---------------------------------------------------------------
-## 5. GraphQL typeDefs  (add input + query)
+## 5. GraphQL typeDefs  (add input + query line)
 ---------------------------------------------------------------
 ```ts
-input GetLocationProductions {
-  locationFunctionId: Int!
+input GetProductionDetails {
+  productionId: Int!
 }
 
 type Query {
-  getLocationProductions(request: GetLocationProductions!): SessionResponse
+  getProductionDetails(request: GetProductionDetails!): SessionResponse
 }
 ```
-(use `extend type Query` if your production typeDefs file extends the root types, as in the upsert file)
+(use `extend type Query` if your production typeDefs file extends the root types)
 
 ---------------------------------------------------------------
 ## 6. productionValidator.ts  (add rules)
 ---------------------------------------------------------------
 ```ts
-export const getLocationProductionsRules: Record<string, FieldRule> = {
-  locationFunctionId: requiredInteger,
+export const getProductionDetailsRules: Record<string, FieldRule> = {
+  productionId: requiredInteger,
 };
 ```
 
@@ -91,51 +81,44 @@ export const getLocationProductionsRules: Record<string, FieldRule> = {
 ## 7. productionService.ts  (add import + function)
 ---------------------------------------------------------------
 ```ts
-import { getLocationProductionsRules } from "../../schema/production/validators/productionValidator"; // adjust path
+import { getProductionDetailsRules } from "../../schema/production/validators/productionValidator"; // adjust path
 
-export async function getLocationProductions(request: any, context: any) {
-  return await callProductionData("POST", "/list", request, context, getLocationProductionsRules);
+export async function getProductionDetails(request: any, context: any) {
+  return await callProductionData("POST", "/details", request, context, getProductionDetailsRules);
 }
 ```
 
 ---------------------------------------------------------------
-## 8. production resolvers.ts  (add a Query block)
+## 8. production resolvers.ts  (add inside Query: { })
 ---------------------------------------------------------------
 ```ts
-import { getLocationProductions, upsertProduction } from "../../service/production/productionService";
-
-export const productionResolvers = {
-  Query: {
-    getLocationProductions: async (_: any, { request }: any, ctx: any) => {
-      ctx.logger.info("Get Location Productions", { locationFunctionId: request?.locationFunctionId });
-      return await getLocationProductions(request, ctx);
-    },
-  },
-  Mutation: {
-    // upsertProduction ... (already there)
-  },
-};
+getProductionDetails: async (_: any, { request }: any, ctx: any) => {
+  ctx.logger.info("Get Production Details", { productionId: request?.productionId });
+  return await getProductionDetails(request, ctx);
+},
 ```
+(also add `getProductionDetails` to the import from productionService)
 
 ---------------------------------------------------------------
 ## Sample query
 ---------------------------------------------------------------
 ```graphql
-query ($request: GetLocationProductions!) {
-  getLocationProductions(request: $request) { success message data }
+query ($request: GetProductionDetails!) {
+  getProductionDetails(request: $request) { success message data }
 }
 ```
-Variables: { "request": { "locationFunctionId": 987 } }
+Variables: { "request": { "productionId": 12 } }
 
 Expected data:
-[ { "productionId": 12, "productionName": "Dino Show", "productionTypeId": 1, "productionTypeName": "Planetarium",
-    "duration": "01:30:00", "isActive": true }, ... ]
+{ "productionId": 12, "productionName": "Dino Show", "productionTypeId": 1, "productionTypeName": "Planetarium",
+  "productionDescription": "Planetarium show", "duration": "01:30:00", "isActive": true }
 
 ---------------------------------------------------------------
 ## Proc notes for the DB team
 ---------------------------------------------------------------
-- Line ~22: `IF (p_Location_Id IS NULL)` - there is no p_Location_Id parameter or variable; it should check
-  `p_Location_Function_Id`. As written the proc fails with "Unknown column 'p_Location_Id'" (result -1).
-- The permission check uses `@Location_Function_Id` (session variable), not `p_Location_Function_Id`.
-- `Log_Details = 'p_Location_Id'` would be clearer as 'NULL p_Location_Function_Id', like the other procs.
-- Inactive productions are returned too (Is_Active is a column in the result), which is probably what the admin list wants.
+- Line ~47: `WHERE LocFun.Location_Function_Id = p_Location_Function_Id` - this proc has no such parameter, so the call
+  fails with "Unknown column 'p_Location_Function_Id'" (result -1). The join to Location_Function is not needed for a
+  lookup by Production_Id; either drop it and filter `WHERE Pro.Production_Id = p_Production_Id AND Pro.Delete_Dttm IS NULL`,
+  or compare against `@Location_Function_Id`.
+- Permission check uses `@Location_Function_Id` (session variable) which is never set from the production's own
+  Location_Function_Id in this proc; load it from Production first, then check permission.
