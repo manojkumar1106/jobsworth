@@ -1,230 +1,214 @@
-# Two more Production APIs (client / admin, JWT)
-Same classes as before: ProductionController (/api/v1/productions), IProductionService, ProductionService, ProductionDao,
-TicketRequest (locationFunctionId and productionId already exist), production typeDefs / validator / service.ts / resolvers.
+# usp_Upsert_Seat_Map (client / admin, JWT session key)
 
-=====================================================================
-# A) usp_Get_Productions_For_Amenity  ->  POST /api/v1/productions/amenity-list
-=====================================================================
-Params: p_Session_Key, p_Location_Function_Id. Returns flat rows (Location_Id, Location_Name, Parent_Location_Id, Position,
-Production_Id, Production_Name): the amenity's location plus all its ancestors, with the productions of each.
-We group by location (same idea as the rental amenities list):
-[{ locationId, locationName, productions: [{ productionId, productionName }] }]
+Proc params: p_Session_Key, p_Location_Function_Id, p_Seat_Map_Id, p_Seat_Map_Name(100), p_Seat_Map_Description(500),
+p_Max_Capacity INT, p_Seat_Map_JSON JSON, p_Seat_Map_Category_JSON JSON, p_Is_Active BIT, OUT p_Result_Code
+Returns one row: Seat_Map_Id (new id on create, same id on update).
+Category JSON shape the proc reads: [ { "categoryName": "VIP" }, { "categoryName": "General" } ]
+New classes (same pattern as Production): SeatMapController (/api/v1/seat-maps), ISeatMapService, SeatMapService, SeatMapDao.
 
-## Controller
+---------------------------------------------------------------
+## 1. TicketRequest  (add fields)
+---------------------------------------------------------------
 ```java
-@Operation(summary = "Get Productions For Amenity")
-@PostMapping("/amenity-list")
-public ApiResponse<List<Map<String, Object>>> getProductionsForAmenity(@RequestBody TicketRequest req,
-                                                                      @AuthenticationPrincipal Jwt jwt) {
-    if (jwt != null) {
-        req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
-    }
-    return ApiResponse.success("Productions For Amenity", productionService.getProductionsForAmenity(req));
-}
+private Integer seatMapId;
+private String seatMapName;
+private String seatMapDescription;
+private Integer maxCapacity;
+private Object seatMapJson;                              // diagram, any JSON object/array
+private List<Map<String, Object>> seatMapCategories;     // [{categoryName: "VIP"}]
+// locationFunctionId, isActive already exist
 ```
 
-## IProductionService
+---------------------------------------------------------------
+## 2. SeatMapController
+---------------------------------------------------------------
 ```java
-List<Map<String, Object>> getProductionsForAmenity(TicketRequest req);
-```
+@RestController
+@RequestMapping("/api/v1/seat-maps")
+@RequiredArgsConstructor
+public class SeatMapController {
 
-## ProductionService   (imports: java.util.LinkedHashMap, ArrayList, List, Map)
-```java
-@Override
-public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
-    log.info("Getting productions for amenity, locationFunctionId: {}", req.getLocationFunctionId());
-    List<Map<String, Object>> rows = productionDao.getProductionsForAmenity(req);
+    private final ISeatMapService seatMapService;
 
-    Map<Object, Map<String, Object>> grouped = new LinkedHashMap<>();   // keeps proc order (Position, Location_Name)
-    for (Map<String, Object> row : rows) {
-        Object locationId = row.get("locationId");
-        Map<String, Object> location = grouped.get(locationId);
-        if (location == null) {
-            location = new LinkedHashMap<>();
-            location.put("locationId", locationId);
-            location.put("locationName", row.get("locationName"));
-            location.put("productions", new ArrayList<Map<String, Object>>());
-            grouped.put(locationId, location);
+    @Operation(summary = "Upsert Seat Map")
+    @PostMapping("/upsert")
+    public ApiResponse<Map<String, Object>> upsertSeatMap(@RequestBody TicketRequest req,
+                                                         @AuthenticationPrincipal Jwt jwt) {
+        if (jwt != null) {
+            req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
         }
-        Map<String, Object> production = new LinkedHashMap<>();
-        production.put("productionId", row.get("productionId"));
-        production.put("productionName", row.get("productionName"));
-        ((List<Map<String, Object>>) location.get("productions")).add(production);
+        return ApiResponse.success("Seat Map Saved", seatMapService.upsertSeatMap(req));
     }
-    return new ArrayList<>(grouped.values());
 }
 ```
-(Add `@SuppressWarnings("unchecked")` on the method if the IDE warns about the cast. Key names assume your executeList
-returns camelCase keys like the other APIs, e.g. "productionId", "duration". If yours return Location_Id style, adjust the keys.)
 
-## ProductionDao
+---------------------------------------------------------------
+## 3. ISeatMapService
+---------------------------------------------------------------
 ```java
-// client1.usp_Get_Productions_For_Amenity
-public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
-    Map<String, Object> params = new HashMap<>();
-    params.put("p_Session_Key", req.getSessionKey());
-    params.put("p_Location_Function_Id", req.getLocationFunctionId());
-    return executeList("usp_Get_Productions_For_Amenity", params);
+public interface ISeatMapService {
+    Map<String, Object> upsertSeatMap(TicketRequest req);
 }
 ```
 
-## GraphQL typeDefs
+---------------------------------------------------------------
+## 4. SeatMapService
+---------------------------------------------------------------
+```java
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SeatMapService implements ISeatMapService {
+
+    private final SeatMapDao seatMapDao;
+
+    @Override
+    @Transactional
+    public Map<String, Object> upsertSeatMap(TicketRequest req) {
+        log.info("Upserting Seat Map: seatMapId: {}, locationFunctionId: {}", req.getSeatMapId(), req.getLocationFunctionId());
+        return seatMapDao.upsertSeatMap(req);
+    }
+}
+```
+(The proc itself does START TRANSACTION / COMMIT. @Transactional is harmless and matches your other write services.)
+
+---------------------------------------------------------------
+## 5. SeatMapDao   (extends BaseDao)
+---------------------------------------------------------------
+```java
+@Repository
+public class SeatMapDao extends BaseDao {
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    // client1.usp_Upsert_Seat_Map
+    public Map<String, Object> upsertSeatMap(TicketRequest req) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("p_Session_Key", req.getSessionKey());
+        params.put("p_Location_Function_Id", req.getLocationFunctionId());
+        params.put("p_Seat_Map_Id", req.getSeatMapId());
+        params.put("p_Seat_Map_Name", req.getSeatMapName());
+        params.put("p_Seat_Map_Description", req.getSeatMapDescription());
+        params.put("p_Max_Capacity", req.getMaxCapacity());
+        params.put("p_Seat_Map_JSON", toJson(req.getSeatMapJson()));
+        params.put("p_Seat_Map_Category_JSON", toJson(req.getSeatMapCategories()));
+        params.put("p_Is_Active", req.getIsActive());
+        return executeSingle("usp_Upsert_Seat_Map", params);
+    }
+
+    private String toJson(Object value) {
+        try {
+            return value == null ? null : objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new BadRequestException("Invalid JSON in request");
+        }
+    }
+}
+```
+The proc's JSON params are sent as a JSON string. If your project already has a JSON helper or a shared ObjectMapper bean, use that instead.
+
+---------------------------------------------------------------
+## 6. GraphQL typeDefs  (seatMapTypeDefs.ts)
+---------------------------------------------------------------
 ```ts
-input GetProductionsForAmenity {
+input SeatMapCategoryInput {
+  categoryName: String!
+}
+
+input UpsertSeatMap {
   locationFunctionId: Int!
+  seatMapId: Int
+  seatMapName: String!
+  seatMapDescription: String
+  maxCapacity: Int
+  seatMapJson: JSON
+  seatMapCategories: [SeatMapCategoryInput!]
+  isActive: Boolean!
 }
-// inside Query:
-getProductionsForAmenity(request: GetProductionsForAmenity!): SessionResponse
-```
 
-## Validator
+extend type Mutation {
+  upsertSeatMap(request: UpsertSeatMap!): SessionResponse
+}
+```
+(`JSON` is the same scalar your SessionResponse.data already uses. If it is not declared as a scalar, add `scalar JSON`.)
+
+---------------------------------------------------------------
+## 7. seatMapValidator.ts
+---------------------------------------------------------------
 ```ts
-export const getProductionsForAmenityRules: Record<string, FieldRule> = {
+export const upsertSeatMapRules: Record<string, FieldRule> = {
   locationFunctionId: requiredInteger,
+  seatMapId: optionalInteger,
+  seatMapName: requiredString,
+  seatMapDescription: optionalString,
+  maxCapacity: optionalInteger,
+  isActive: requiredBoolean,
+};
+```
+(seatMapJson and seatMapCategories are not listed: GraphQL already enforces their shape.)
+
+---------------------------------------------------------------
+## 8. seatMapService.ts   (copy callProductionData, change base path)
+---------------------------------------------------------------
+```ts
+const SEAT_MAP_BASE = "/api/v1/seat-maps";
+// callSeatMapData(method, endpoint, request, context, validationRules?) = same as callProductionData with SEAT_MAP_BASE
+
+export async function upsertSeatMap(request: any, context: any) {
+  return await callSeatMapData("POST", "/upsert", request, context, upsertSeatMapRules);
+}
+```
+
+---------------------------------------------------------------
+## 9. seatMapResolvers.ts  + register typeDefs/resolvers in schema index
+---------------------------------------------------------------
+```ts
+export const seatMapResolvers = {
+  Mutation: {
+    upsertSeatMap: async (_: any, { request }: any, ctx: any) => {
+      ctx.logger.info("Upsert Seat Map", {
+        seatMapId: request?.seatMapId,
+        locationFunctionId: request?.locationFunctionId,
+      });                                   // do not log the whole request, the diagram JSON is large
+      return await upsertSeatMap(request, ctx);
+    },
+  },
 };
 ```
 
-## service.ts
-```ts
-export async function getProductionsForAmenity(request: any, context: any) {
-  return await callProductionData("POST", "/amenity-list", request, context, getProductionsForAmenityRules);
-}
-```
-
-## Resolver (inside Query)
-```ts
-getProductionsForAmenity: async (_: any, { request }: any, ctx: any) => {
-  ctx.logger.info("Get Productions For Amenity", { locationFunctionId: request?.locationFunctionId });
-  return await getProductionsForAmenity(request, ctx);
-},
-```
-
+---------------------------------------------------------------
 ## Sample
-query ($request: GetProductionsForAmenity!) { getProductionsForAmenity(request: $request) { success message data } }
-Variables: { "request": { "locationFunctionId": 25 } }
-data: [ { "locationId": 4, "locationName": "Planetarium", "productions": [ { "productionId": 12, "productionName": "Dino Show" } ] },
-        { "locationId": 1, "locationName": "Main Museum",  "productions": [ ... ] } ]
-
-
-=====================================================================
-# B) usp_Remove_Production  ->  POST /api/v1/productions/remove
-=====================================================================
-Params: p_Session_Key, p_Production_Id. Soft delete (Is_Active = 0, Delete_Dttm). No result set, so executeVoid.
-Result codes: 1 ok, -2 session, -4 production does not exist. Write operation, so @Transactional.
-
-## Controller
-```java
-@Operation(summary = "Remove Production")
-@PostMapping("/remove")
-public ApiResponse<Void> removeProduction(@RequestBody TicketRequest req, @AuthenticationPrincipal Jwt jwt) {
-    if (jwt != null) {
-        req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
-    }
-    productionService.removeProduction(req);
-    return ApiResponse.success("Production Removed", null);
+---------------------------------------------------------------
+```graphql
+mutation ($request: UpsertSeatMap!) {
+  upsertSeatMap(request: $request) { success message data }
 }
 ```
+{ "request": { "locationFunctionId": 16, "seatMapName": "Main Theater", "seatMapDescription": "Ground floor",
+  "maxCapacity": 250, "isActive": true,
+  "seatMapJson": { "rows": [ { "row": "A", "seats": 10 } ] },
+  "seatMapCategories": [ { "categoryName": "VIP" }, { "categoryName": "General" } ] } }
+data: { "seatMapId": 7 }
 
-## IProductionService
-```java
-void removeProduction(TicketRequest req);
-```
+Seat map diagrams can be big. Make sure the gateway limit is raised: server.ts `bodyParser.json({ limit: "5mb" })`
+(the same 100kb default that broke the year-long schedule).
 
-## ProductionService
-```java
-@Override
-@Transactional
-public void removeProduction(TicketRequest req) {
-    log.info("Removing production: {}", req.getProductionId());
-    productionDao.removeProduction(req);
-}
-```
-
-## ProductionDao
-```java
-// client1.usp_Remove_Production
-public void removeProduction(TicketRequest req) {
-    Map<String, Object> params = new HashMap<>();
-    params.put("p_Session_Key", req.getSessionKey());
-    params.put("p_Production_Id", req.getProductionId());
-    executeVoid("usp_Remove_Production", params);
-}
-```
-
-## GraphQL typeDefs
-```ts
-input RemoveProduction {
-  productionId: Int!
-}
-// inside Mutation:
-removeProduction(request: RemoveProduction!): SessionResponse
-```
-
-## Validator
-```ts
-export const removeProductionRules: Record<string, FieldRule> = {
-  productionId: requiredInteger,
-};
-```
-
-## service.ts
-```ts
-export async function removeProduction(request: any, context: any) {
-  return await callProductionData("POST", "/remove", request, context, removeProductionRules);
-}
-```
-
-## Resolver (inside Mutation)
-```ts
-removeProduction: async (_: any, { request }: any, ctx: any) => {
-  ctx.logger.info("Remove Production", { productionId: request?.productionId });
-  return await removeProduction(request, ctx);
-},
-```
-
-## Sample
-mutation ($request: RemoveProduction!) { removeProduction(request: $request) { success message } }
-Variables: { "request": { "productionId": 12 } }
-
-
-=====================================================================
-# Proc notes for the DB team
-=====================================================================
-usp_Get_Productions_For_Amenity
-- `SELECT ... INTO @Location_Id` with no matching row does NOT error, it keeps the OLD @Location_Id from a previous call on the
-  same pooled connection, so you can get another location's data. Add `SET @Location_Id = NULL;` before it and
-  `IF @Location_Id IS NULL THEN SET p_Result_Code = -4; LEAVE TRY_PROC; END IF;`.
-- No permission check (-3) unlike the other procs; add sys_Check_Session_Permission if this should be restricted.
-- Locations with no enabled productions do not appear (inner joins), which is fine for the UI list.
-
-usp_Remove_Production
-- No permission check (-3): any valid session can delete any production, even from another location. Add
-  sys_Check_Session_Permission using the production's Location_Function_Id.
-- It does not check whether the production is used by schedules/bookings; decide if removal should be blocked then.
-- Already-removed id returns -4 "does not exist" (not idempotent), so the UI should treat -4 as "already removed".
-
-
-
-@Override
-@SuppressWarnings("unchecked")
-public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
-    log.info("Getting productions for amenity, locationFunctionId: {}", req.getLocationFunctionId());
-    List<Map<String, Object>> rows = productionDao.getProductionsForAmenity(req);
-
-    Map<Object, Map<String, Object>> grouped = new LinkedHashMap<>();
-    for (Map<String, Object> row : rows) {
-        Map<String, Object> location = grouped.computeIfAbsent(row.get("locationId"), id -> {
-            Map<String, Object> loc = new LinkedHashMap<>();
-            loc.put("locationId", id);
-            loc.put("locationName", row.get("locationName"));
-            loc.put("productions", new ArrayList<Map<String, Object>>());
-            return loc;
-        });
-
-        Map<String, Object> production = new LinkedHashMap<>();
-        production.put("productionId", row.get("productionId"));
-        production.put("productionName", row.get("productionName"));
-        ((List<Map<String, Object>>) location.get("productions")).add(production);
-    }
-    return new ArrayList<>(grouped.values());
-}
+---------------------------------------------------------------
+## Proc problems for the DB team (some will make the call fail)
+---------------------------------------------------------------
+1. INSERT / ON DUPLICATE KEY use `p_Seat_Map_Diagram_JSON`, but the parameter is named `p_Seat_Map_JSON`. This fails with
+   "Unknown column" (result -1). Rename one of them.
+2. The JSON checks are inverted: `IF JSON_VALID(p_Seat_Map_JSON) = 1 THEN ... 'Invalid JSON'` rejects VALID json.
+   It must be `= 0` (or `IF NOT JSON_VALID(...)`). Same for p_Seat_Map_Category_JSON. Note JSON_VALID(NULL) is NULL,
+   so a missing JSON passes the check.
+3. Category rows are inserted again on every update, so editing a seat map duplicates its categories. Delete (or soft
+   delete) the existing categories for that Seat_Map_Id first, or only insert new names.
+4. On update the new categories use `p_Seat_Map_Id`; on create it is NULL (the new id is only in LAST_INSERT_ID()), so
+   categories get Seat_Map_Id NULL on create. Use `COALESCE(p_Seat_Map_Id, @Seat_Map_Id)`, and set @Seat_Map_Id
+   before the category insert.
+5. Duplicate name check `Seat_Map_Id <> p_Seat_Map_Id` is never true when p_Seat_Map_Id is NULL (create), so duplicate
+   names are allowed on create. Use `(p_Seat_Map_Id IS NULL OR Seat_Map_Id <> p_Seat_Map_Id)`. It also checks all
+   locations, not just this Location_Function_Id.
+6. Testing guard `Function_Type_Id = 16` (comment says remove once FE begins work) and no permission check (-3).
+7. `ON DUPLICATE KEY UPDATE` is used with an explicit id, so creating with NULLIF(id,0) relies on auto increment;
+   fine, but a typo'd non-existing id silently inserts a row with that id.
