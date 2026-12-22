@@ -1,4 +1,215 @@
+# Production: requirements / equipment (all changes in one file, client / admin, JWT)
+
+Procs covered
+  1. usp_Upsert_Production (updated, new p_Production_Requirements_JSON)   -> changes to the existing upsert
+  2. usp_Get_Venue_Equipment_Types      (p_Session_Key)  -> Venue_Equipment_Type_Id, Equipment_Name
+  3. usp_Get_Production_Requirement_Types (p_Session_Key) -> Production_Requirement_Type_Id, Requirement_Name
+  4. usp_Get_Production_Details (only if it now returns extra result sets, see section 4)
+
+Same Production classes everywhere (base path /api/v1/productions).
+
+=====================================================================
+## 1. UPSERT PRODUCTION  (changes only)
+=====================================================================
+The proc takes ONE json array with both requirements and equipment; it separates them by requirementType.
+  { "requirementType": "Production Requirement", "requirementTypeId": 3, "isRequired": true }
+  { "requirementType": "Venue Equipment",        "equipmentTypeId": 5,   "isRequired": false }
+requirementType must be EXACTLY "Production Requirement" or "Venue Equipment".
+
+### TicketRequest (add)
+```java
+import com.fasterxml.jackson.databind.JsonNode;
+
+private JsonNode productionRequirements;
+```
+
+### ProductionDao.upsertProduction (add one line + helper)
+```java
+params.put("p_Production_Requirements_JSON", jsonOrNull(req.getProductionRequirements()));
+```
+```java
+private String jsonOrNull(JsonNode node) {
+    return (node == null || node.isNull()) ? null : node.toString();
+}
+```
+Controller, IProductionService and ProductionService do not change.
+
+### GraphQL typeDefs
+```ts
+input ProductionRequirementInput {
+  requirementType: String!      # "Production Requirement" or "Venue Equipment"
+  requirementTypeId: Int        # for "Production Requirement"
+  equipmentTypeId: Int          # for "Venue Equipment"
+  isRequired: Boolean!
+}
+
+input UpsertProduction {
+  locationFunctionId: Int!
+  productionId: Int
+  productionName: String!
+  productionDescription: String
+  duration: String
+  productionTypeId: Int
+  isActive: Boolean!
+  productionRequirements: [ProductionRequirementInput!]
+}
+```
+Validator, service.ts and resolver do not change.
+
+### Sample
 { "request": { "locationFunctionId": 25, "productionName": "Dino Show", "duration": "01:30:00", "productionTypeId": 1, "isActive": true,
-"productionRequirements": [
-{ "requirementType": "Production Requirement", "requirementTypeId": 3, "isRequired": true },
-{ "requirementType": "Venue Equipment", "equipmentTypeId": 5, "isRequired": true } ] } }
+  "productionRequirements": [
+    { "requirementType": "Production Requirement", "requirementTypeId": 3, "isRequired": true },
+    { "requirementType": "Venue Equipment", "equipmentTypeId": 5, "isRequired": true } ] } }
+
+=====================================================================
+## 2. GET VENUE EQUIPMENT TYPES + GET PRODUCTION REQUIREMENT TYPES
+=====================================================================
+Both take only the session key and return a plain list, so they are pass-throughs.
+
+### ProductionController (add)
+```java
+@Operation(summary = "Get Venue Equipment Types")
+@GetMapping("/venue-equipment-types")
+public ApiResponse<List<Map<String, Object>>> getVenueEquipmentTypes(@AuthenticationPrincipal Jwt jwt) {
+    return ApiResponse.success("Venue Equipment Types", productionService.getVenueEquipmentTypes(sessionRequest(jwt)));
+}
+
+@Operation(summary = "Get Production Requirement Types")
+@GetMapping("/requirement-types")
+public ApiResponse<List<Map<String, Object>>> getProductionRequirementTypes(@AuthenticationPrincipal Jwt jwt) {
+    return ApiResponse.success("Production Requirement Types", productionService.getProductionRequirementTypes(sessionRequest(jwt)));
+}
+
+private TicketRequest sessionRequest(Jwt jwt) {
+    TicketRequest req = new TicketRequest();
+    if (jwt != null) {
+        req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
+    }
+    return req;
+}
+```
+
+### IProductionService (add)
+```java
+List<Map<String, Object>> getVenueEquipmentTypes(TicketRequest req);
+List<Map<String, Object>> getProductionRequirementTypes(TicketRequest req);
+```
+
+### ProductionService (add)
+```java
+@Override
+public List<Map<String, Object>> getVenueEquipmentTypes(TicketRequest req) {
+    return productionDao.getVenueEquipmentTypes(req);
+}
+
+@Override
+public List<Map<String, Object>> getProductionRequirementTypes(TicketRequest req) {
+    return productionDao.getProductionRequirementTypes(req);
+}
+```
+
+### ProductionDao (add)
+```java
+// client1.usp_Get_Venue_Equipment_Types
+public List<Map<String, Object>> getVenueEquipmentTypes(TicketRequest req) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("p_Session_Key", req.getSessionKey());
+    return executeList("usp_Get_Venue_Equipment_Types", params);
+}
+
+// client1.usp_Get_Production_Requirement_Types
+public List<Map<String, Object>> getProductionRequirementTypes(TicketRequest req) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("p_Session_Key", req.getSessionKey());
+    return executeList("usp_Get_Production_Requirement_Types", params);
+}
+```
+
+### GraphQL typeDefs (inside extend type Query; no input types, no parameters)
+```ts
+getVenueEquipmentTypes: SessionResponse
+getProductionRequirementTypes: SessionResponse
+```
+
+### productionService.ts (add)
+```ts
+export async function getVenueEquipmentTypes(context: any) {
+  return await callProductionData("GET", "/venue-equipment-types", {}, context);
+}
+
+export async function getProductionRequirementTypes(context: any) {
+  return await callProductionData("GET", "/requirement-types", {}, context);
+}
+```
+Check that callProductionData / httpClient do not send a body on GET. If it complains, use @PostMapping with an empty
+@RequestBody TicketRequest instead, like your other APIs.
+
+### Resolvers (inside Query; import both functions from the service)
+```ts
+getVenueEquipmentTypes: async (_: any, __: any, ctx: any) => {
+  ctx.logger.info("Get Venue Equipment Types");
+  return await getVenueEquipmentTypes(ctx);
+},
+getProductionRequirementTypes: async (_: any, __: any, ctx: any) => {
+  ctx.logger.info("Get Production Requirement Types");
+  return await getProductionRequirementTypes(ctx);
+},
+```
+
+### Sample
+query { getVenueEquipmentTypes { success message data } }
+data: [ { "venueEquipmentTypeId": 5, "equipmentName": "Projector" } ]
+
+query { getProductionRequirementTypes { success message data } }
+data: [ { "productionRequirementTypeId": 3, "requirementName": "Sound Technician" } ]
+
+### Name mismatch with the upsert
+The lists return venueEquipmentTypeId / productionRequirementTypeId, but the upsert JSON must use equipmentTypeId /
+requirementTypeId (the proc reads $.equipmentTypeId and $.requirementTypeId). The UI maps them when building productionRequirements:
+  { "requirementType": "Venue Equipment", "equipmentTypeId": 5, "isRequired": true }
+  { "requirementType": "Production Requirement", "requirementTypeId": 3, "isRequired": true }
+
+=====================================================================
+## 3. GET PRODUCTION DETAILS  (only if the updated proc returns requirements / equipment)
+=====================================================================
+Assumed set order: 0 = production row, 1 = requirements, 2 = equipment. Send the updated proc if the order differs.
+
+### ProductionDao
+```java
+public List<List<Map<String, Object>>> getProductionDetails(TicketRequest req) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("p_Session_Key", req.getSessionKey());
+    params.put("p_Production_Id", req.getProductionId());
+    return executeMultiResultSets("usp_Get_Production_Details", params);
+}
+```
+
+### ProductionService (the interface still returns Map<String,Object>, so controller and GraphQL do not change)
+```java
+@Override
+public Map<String, Object> getProductionDetails(TicketRequest req) {
+    List<List<Map<String, Object>>> sets = productionDao.getProductionDetails(req);
+    if (sets.isEmpty() || sets.get(0).isEmpty()) {
+        return null;
+    }
+    Map<String, Object> result = new LinkedHashMap<>(sets.get(0).get(0));
+    result.put("requirements", sets.size() > 1 ? sets.get(1) : new ArrayList<>());
+    result.put("equipment", sets.size() > 2 ? sets.get(2) : new ArrayList<>());
+    return result;
+}
+```
+Response data: { productionId, productionName, ..., requirements: [ ... ], equipment: [ ... ] }
+
+=====================================================================
+## 4. PROC PROBLEMS FOR THE DB TEAM
+=====================================================================
+usp_Upsert_Production
+1. INSERT uses client1.Production_Requirement (singular), both UPDATEs use client1.Production_Requirements (plural). One is wrong -> "Table doesn't exist" (result -1).
+2. `Is_Required VARCHAR(1000) PATH '$.isRequired'` returns the text 'true'/'false' for JSON booleans; assigning it to a BIT/TINYINT column fails or stores 0. Use `TINYINT(1)`.
+3. No JSON_VALID check on p_Production_Requirements_JSON (bad JSON gives -1 instead of -4).
+4. Requirement/equipment rows are only inserted on CREATE. A type added later has no row for existing productions and the UPDATE silently does nothing. Use INSERT ... ON DUPLICATE KEY UPDATE.
+5. Still open from before: duplicate-name check with NULL id on create, no permission check, testing guard Function_Type_Id = 25.
+
+usp_Get_Venue_Equipment_Types / usp_Get_Production_Requirement_Types
+- Fine as they are (session check only, list of non-deleted types).
