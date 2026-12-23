@@ -1,27 +1,51 @@
-UPDATE client1.Production_Requirements ProReq
-JOIN JSON_TABLE(
-    p_Production_Requirements_JSON,
-    '$.productionRequirements[*]' COLUMNS (
-        Production_Requirement_Type_Id INT PATH '$.productionRequirementTypeId',
-        Is_Required INT PATH '$.isRequired'
-    )
-) AS JSON_Req
-ON ProReq.Production_Requirement_Type_Id = JSON_Req.Production_Requirement_Type_Id
-SET ProReq.Is_Required = JSON_Req.Is_Required
-,   ProReq.Update_Dttm = NOW()
-,   ProReq.Update_Session_Key = p_Session_Key
-WHERE ProReq.Production_Id = @Production_Id;
-
-UPDATE client1.Production_Equipment ProEqu
-JOIN JSON_TABLE(
-    p_Production_Requirements_JSON,
-    '$.venueEquipment[*]' COLUMNS (
-        Venue_Equipment_Type_Id INT PATH '$.venueEquipmentTypeId',
-        Is_Required INT PATH '$.isRequired'
-    )
-) AS JSON_Req
-ON ProEqu.Venue_Equipment_Type_Id = JSON_Req.Venue_Equipment_Type_Id
-SET ProEqu.Is_Required = JSON_Req.Is_Required
-,   ProEqu.Update_Dttm = NOW()
-,   ProEqu.Update_Session_Key = p_Session_Key
-WHERE ProEqu.Production_Id = @Production_Id;
+{
+  "categories": [
+    {
+      "id": "gold",
+      "label": "Gold Circle",
+      "color": "#c48a1c",
+      "prices": [
+        { "priceType": "Adult", "amount": 99 }
+      ]
+    },
+    {
+      "id": "front",
+      "label": "Front Orchestra",
+      "color": "#0f9488",
+      "prices": [
+        { "priceType": "Adult", "amount": 89 },
+        { "priceType": "Youth", "amount": 75 }
+      ]
+    },
+    {
+      "id": "rear",
+      "label": "Rear Orchestra",
+      "color": "#2f6fe4",
+      "prices": [
+        { "priceType": "Adult", "amount": 75 },
+        { "priceType": "Youth", "amount": 65 },
+        { "priceType": "Senior", "amount": 69 }
+      ]
+    },
+    {
+      "id": "balcony",
+      "label": "Balcony",
+      "color": "#7c4ddb",
+      "prices": [
+        { "priceType": "Adult", "amount": 59 },
+        { "priceType": "Youth", "amount": 49 }
+      ]
+    },
+    {
+      "id": "boxes",
+      "label": "Box Seats",
+      "color": "#db2777",
+      "prices": [
+        { "priceType": "Adult", "amount": 119 },
+        { "priceType": "Senior", "amount": 109 },
+        { "priceType": "Student", "amount": 95 },
+        { "priceType": "Youth", "amount": 85 }
+      ]
+    }
+  ]
+}
