@@ -1,51 +1,16 @@
-{
-  "categories": [
-    {
-      "id": "gold",
-      "label": "Gold Circle",
-      "color": "#c48a1c",
-      "prices": [
-        { "priceType": "Adult", "amount": 99 }
-      ]
-    },
-    {
-      "id": "front",
-      "label": "Front Orchestra",
-      "color": "#0f9488",
-      "prices": [
-        { "priceType": "Adult", "amount": 89 },
-        { "priceType": "Youth", "amount": 75 }
-      ]
-    },
-    {
-      "id": "rear",
-      "label": "Rear Orchestra",
-      "color": "#2f6fe4",
-      "prices": [
-        { "priceType": "Adult", "amount": 75 },
-        { "priceType": "Youth", "amount": 65 },
-        { "priceType": "Senior", "amount": 69 }
-      ]
-    },
-    {
-      "id": "balcony",
-      "label": "Balcony",
-      "color": "#7c4ddb",
-      "prices": [
-        { "priceType": "Adult", "amount": 59 },
-        { "priceType": "Youth", "amount": 49 }
-      ]
-    },
-    {
-      "id": "boxes",
-      "label": "Box Seats",
-      "color": "#db2777",
-      "prices": [
-        { "priceType": "Adult", "amount": 119 },
-        { "priceType": "Senior", "amount": 109 },
-        { "priceType": "Student", "amount": 95 },
-        { "priceType": "Youth", "amount": 85 }
-      ]
+@Override
+public Map<String, Object> getProductionDetails(TicketRequest req) {
+    log.info("Getting production details for productionId: {}", req.getProductionId());
+    List<List<Map<String, Object>>> sets = productionDao.getProductionDetails(req);
+    if (sets.isEmpty() || sets.get(0).isEmpty()) {
+        return null;
     }
-  ]
+
+    Map<String, Object> productionRequirement = new LinkedHashMap<>();
+    productionRequirement.put("productionRequirements", sets.get(1));
+    productionRequirement.put("venueEquipment", sets.get(2));
+
+    Map<String, Object> result = new LinkedHashMap<>(sets.get(0).get(0));
+    result.put("productionRequirement", productionRequirement);
+    return result;
 }
