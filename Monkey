@@ -1,267 +1,149 @@
-# Venue APIs (client / admin, JWT session key)
+# usp_Get_Seat_Map_Details (client / admin, JWT session key)
 
-Procs covered
-  1. usp_Upsert_Venue   (p_Session_Key, p_Location_Function_Id, p_Venue_Id, p_Venue_Name, p_Venue_Capacity, p_Venue_Equipment_JSON, OUT p_Result_Code)
-  2. usp_Get_Venue_Details (p_Session_Key, p_Venue_Id, OUT p_Result_Code)  -> 2 result sets:
-        set 0: Venue_Id, Venue_Name, Venue_Capacity            (1 row)
-        set 1: Venue_Equipment_Type_Id, Equipment_Name, Is_Provided
+Proc params: p_Session_Key, p_Seat_Map_Id, OUT p_Result_Code
+Returns ONE row: Seat_Map_Name, Seat_Map_Description, Max_Capacity, Production_Type_Id, Production_Type_Name,
+Seat_Map_JSON (JSON), Seat_Map_Category_JSON (JSON), Is_Active, Is_Default_Seat_Map
+Result codes: 1 ok, -2 session, -4 id is null / does not exist, -1 unhandled.
 
-New classes (same pattern as Production): VenueController (/api/v1/venues), IVenueService, VenueService, VenueDao.
-The equipment type list (usp_Get_Venue_Equipment_Types) already exists from the production work: GET /api/v1/productions/venue-equipment-types.
+Add to the existing seat map classes: SeatMapController, ISeatMapService, SeatMapService, SeatMapDao.
+TicketRequest: no new field (seatMapId was added for the upsert).
 
-What the upsert proc expects in p_Venue_Equipment_JSON (it reads $.venueEquipment, an array INSIDE an object):
-  { "venueEquipment": [ { "equipmentTypeId": 1, "isProvided": true }, { "equipmentTypeId": 2, "isProvided": false } ] }
-The UI sends just the array; the DAO wraps it in { "venueEquipment": ... } for the proc.
-
-=====================================================================
-## 1. TicketRequest (add)
-=====================================================================
+---------------------------------------------------------------
+## 1. SeatMapController (add)
+---------------------------------------------------------------
 ```java
-import com.fasterxml.jackson.databind.JsonNode;
-
-private Integer venueId;
-private String venueName;
-private Integer venueCapacity;
-private JsonNode venueEquipment;      // array of { equipmentTypeId, isProvided }
-// locationFunctionId already exists
-```
-
-=====================================================================
-## 2. VenueController
-=====================================================================
-```java
-@RestController
-@RequestMapping("/api/v1/venues")
-@RequiredArgsConstructor
-public class VenueController {
-
-    private final IVenueService venueService;
-
-    @Operation(summary = "Upsert Venue")
-    @PostMapping("/upsert")
-    public ApiResponse<Map<String, Object>> upsertVenue(@RequestBody TicketRequest req, @AuthenticationPrincipal Jwt jwt) {
-        if (jwt != null) {
-            req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
-        }
-        return ApiResponse.success("Venue Saved", venueService.upsertVenue(req));
+@Operation(summary = "Get Seat Map Details")
+@PostMapping("/details")
+public ApiResponse<Map<String, Object>> getSeatMapDetails(@RequestBody TicketRequest req,
+                                                          @AuthenticationPrincipal Jwt jwt) {
+    if (jwt != null) {
+        req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
     }
-
-    @Operation(summary = "Get Venue Details")
-    @PostMapping("/details")
-    public ApiResponse<Map<String, Object>> getVenueDetails(@RequestBody TicketRequest req, @AuthenticationPrincipal Jwt jwt) {
-        if (jwt != null) {
-            req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
-        }
-        return ApiResponse.success("Venue Details", venueService.getVenueDetails(req));
-    }
+    return ApiResponse.success("Seat Map Details", seatMapService.getSeatMapDetails(req));
 }
 ```
 
-=====================================================================
-## 3. IVenueService
-=====================================================================
+---------------------------------------------------------------
+## 2. ISeatMapService (add)
+---------------------------------------------------------------
 ```java
-public interface IVenueService {
-    Map<String, Object> upsertVenue(TicketRequest req);
-    Map<String, Object> getVenueDetails(TicketRequest req);
+Map<String, Object> getSeatMapDetails(TicketRequest req);
+```
+
+---------------------------------------------------------------
+## 3. SeatMapService (add)  - choose ONE version
+---------------------------------------------------------------
+### Version A: simple (pass-through)
+MySQL returns JSON columns to Java as strings, so the UI gets seatMapJson and seatMapCategoryJson as escaped
+strings and runs JSON.parse on both. The categories keep the proc's name (seatMapCategoryJson).
+```java
+@Override
+public Map<String, Object> getSeatMapDetails(TicketRequest req) {
+    log.info("Getting seat map details for seatMapId: {}", req.getSeatMapId());
+    return seatMapDao.getSeatMapDetails(req);
 }
 ```
 
-=====================================================================
-## 4. VenueService
-=====================================================================
+### Version B: UI gets real JSON (seatMapJson object, seatMapCategories array)
 ```java
-@Slf4j
-@Service
-@RequiredArgsConstructor
-public class VenueService implements IVenueService {
+private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final VenueDao venueDao;
-
-    @Override
-    @Transactional
-    public Map<String, Object> upsertVenue(TicketRequest req) {
-        log.info("Upserting Venue: venueId: {}, locationFunctionId: {}", req.getVenueId(), req.getLocationFunctionId());
-        return venueDao.upsertVenue(req);
+@Override
+public Map<String, Object> getSeatMapDetails(TicketRequest req) {
+    log.info("Getting seat map details for seatMapId: {}", req.getSeatMapId());
+    Map<String, Object> row = seatMapDao.getSeatMapDetails(req);
+    if (row == null) {
+        return null;
     }
+    Map<String, Object> result = new LinkedHashMap<>(row);
+    result.put("seatMapJson", toJson(result.get("seatMapJson")));
+    result.put("seatMapCategories", toJson(result.remove("seatMapCategoryJson")));
+    return result;
+}
 
-    @Override
-    public Map<String, Object> getVenueDetails(TicketRequest req) {
-        log.info("Getting venue details for venueId: {}", req.getVenueId());
-        List<List<Map<String, Object>>> sets = venueDao.getVenueDetails(req);
-        if (sets.isEmpty() || sets.get(0).isEmpty()) {
-            return null;
-        }
-        Map<String, Object> result = new LinkedHashMap<>(sets.get(0).get(0));
-        result.put("venueEquipment", sets.size() > 1 ? sets.get(1) : new ArrayList<>());
-        return result;
-    }
+@SneakyThrows
+private JsonNode toJson(Object value) {
+    return value == null ? null : MAPPER.readTree(value.toString());
 }
 ```
-The details response mirrors the upsert input: venue columns plus a `venueEquipment` array (JSON array, not a string).
+Imports for B: com.fasterxml.jackson.databind.ObjectMapper, com.fasterxml.jackson.databind.JsonNode, lombok.SneakyThrows, java.util.LinkedHashMap.
+(If your executeList names the keys differently, log the row once and adjust "seatMapJson" / "seatMapCategoryJson".)
 
-=====================================================================
-## 5. VenueDao   (extends BaseDao)
-=====================================================================
+---------------------------------------------------------------
+## 4. SeatMapDao (add)
+---------------------------------------------------------------
 ```java
-@Repository
-public class VenueDao extends BaseDao {
-
-    // client1.usp_Upsert_Venue   (returns one row: Venue_Id)
-    public Map<String, Object> upsertVenue(TicketRequest req) {
-        Map<String, Object> params = new HashMap<>();
-        params.put("p_Session_Key", req.getSessionKey());
-        params.put("p_Location_Function_Id", req.getLocationFunctionId());
-        params.put("p_Venue_Id", req.getVenueId());
-        params.put("p_Venue_Name", req.getVenueName());
-        params.put("p_Venue_Capacity", req.getVenueCapacity());
-        params.put("p_Venue_Equipment_JSON", venueEquipmentJson(req.getVenueEquipment()));
-        return executeSingle("usp_Upsert_Venue", params);
-    }
-
-    // client1.usp_Get_Venue_Details   (set 0 = venue, set 1 = equipment)
-    public List<List<Map<String, Object>>> getVenueDetails(TicketRequest req) {
-        Map<String, Object> params = new HashMap<>();
-        params.put("p_Session_Key", req.getSessionKey());
-        params.put("p_Venue_Id", req.getVenueId());
-        return executeMultiResultSets("usp_Get_Venue_Details", params);
-    }
-
-    // the proc reads $.venueEquipment, so wrap the array in an object
-    private String venueEquipmentJson(JsonNode equipment) {
-        if (equipment == null || equipment.isNull()) {
-            return null;
-        }
-        ObjectNode root = JsonNodeFactory.instance.objectNode();
-        root.set("venueEquipment", equipment);
-        return root.toString();
-    }
+// client1.usp_Get_Seat_Map_Details
+public Map<String, Object> getSeatMapDetails(TicketRequest req) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("p_Session_Key", req.getSessionKey());
+    params.put("p_Seat_Map_Id", req.getSeatMapId());
+    return executeSingle("usp_Get_Seat_Map_Details", params);
 }
 ```
-Imports: com.fasterxml.jackson.databind.JsonNode, com.fasterxml.jackson.databind.node.JsonNodeFactory, com.fasterxml.jackson.databind.node.ObjectNode.
 
-=====================================================================
-## 6. GraphQL typeDefs (venueTypeDefs.ts)
-=====================================================================
+---------------------------------------------------------------
+## 5. GraphQL typeDefs (add)
+---------------------------------------------------------------
 ```ts
-input VenueEquipmentInput {
-  equipmentTypeId: Int!
-  isProvided: Boolean!
-}
-
-input UpsertVenue {
-  locationFunctionId: Int!
-  venueId: Int
-  venueName: String
-  venueCapacity: Int
-  venueEquipment: [VenueEquipmentInput!]
-}
-
-input GetVenueDetails {
-  venueId: Int!
+input GetSeatMapDetails {
+  seatMapId: Int!
 }
 
 extend type Query {
-  getVenueDetails(request: GetVenueDetails!): SessionResponse
-}
-
-extend type Mutation {
-  upsertVenue(request: UpsertVenue!): SessionResponse
+  getSeatMapDetails(request: GetSeatMapDetails!): SessionResponse
 }
 ```
 
-=====================================================================
-## 7. venueValidator.ts
-=====================================================================
+---------------------------------------------------------------
+## 6. seatMapValidator.ts (add)
+---------------------------------------------------------------
 ```ts
-export const upsertVenueRules: Record<string, FieldRule> = {
-  locationFunctionId: requiredInteger,
-  venueId: optionalInteger,
-  venueName: optionalString,
-  venueCapacity: optionalInteger,
-};
-
-export const getVenueDetailsRules: Record<string, FieldRule> = {
-  venueId: requiredInteger,
-};
-```
-(venueEquipment is typed by GraphQL, not listed here.)
-
-=====================================================================
-## 8. venueService.ts   (copy callProductionData, base "/api/v1/venues")
-=====================================================================
-```ts
-// callVenueData(method, endpoint, request, context, validationRules?) = same helper with base path /api/v1/venues
-
-export async function upsertVenue(request: any, context: any) {
-  return await callVenueData("POST", "/upsert", request, context, upsertVenueRules);
-}
-
-export async function getVenueDetails(request: any, context: any) {
-  return await callVenueData("POST", "/details", request, context, getVenueDetailsRules);
-}
-```
-
-=====================================================================
-## 9. venueResolvers.ts  (register typeDefs + resolvers in the schema index)
-=====================================================================
-```ts
-export const venueResolvers = {
-  Query: {
-    getVenueDetails: async (_: any, { request }: any, ctx: any) => {
-      ctx.logger.info("Get Venue Details", { venueId: request?.venueId });
-      return await getVenueDetails(request, ctx);
-    },
-  },
-  Mutation: {
-    upsertVenue: async (_: any, { request }: any, ctx: any) => {
-      ctx.logger.info("Upsert Venue", { venueId: request?.venueId, locationFunctionId: request?.locationFunctionId });
-      return await upsertVenue(request, ctx);
-    },
-  },
+export const getSeatMapDetailsRules: Record<string, FieldRule> = {
+  seatMapId: requiredInteger,
 };
 ```
 
-=====================================================================
-## Samples
-=====================================================================
-mutation ($request: UpsertVenue!) { upsertVenue(request: $request) { success message data } }
-{ "request": { "locationFunctionId": 1002, "venueCapacity": 250,
-  "venueEquipment": [ { "equipmentTypeId": 1, "isProvided": true }, { "equipmentTypeId": 2, "isProvided": false } ] } }
-data: { "venueId": 7 }
+---------------------------------------------------------------
+## 7. seatMapService.ts (add)   (callSeatMapData = same helper as callProductionData, base /api/v1/seat-maps)
+---------------------------------------------------------------
+```ts
+export async function getSeatMapDetails(request: any, context: any) {
+  return await callSeatMapData("POST", "/details", request, context, getSeatMapDetailsRules);
+}
+```
 
-query ($request: GetVenueDetails!) { getVenueDetails(request: $request) { success message data } }
-{ "request": { "venueId": 7 } }
-data: { "venueId": 7, "venueName": "Main Hall", "venueCapacity": 250,
-        "venueEquipment": [ { "venueEquipmentTypeId": 1, "equipmentName": "Accessibility", "isProvided": true } ] }
+---------------------------------------------------------------
+## 8. seatMapResolvers.ts (add inside Query, import getSeatMapDetails)
+---------------------------------------------------------------
+```ts
+getSeatMapDetails: async (_: any, { request }: any, ctx: any) => {
+  ctx.logger.info("Get Seat Map Details", { seatMapId: request?.seatMapId });
+  return await getSeatMapDetails(request, ctx);
+},
+```
 
-Equipment keys in the details response: ask the DB team to alias the second SELECT in usp_Get_Venue_Details
-(`VenEqu.Venue_Equipment_Type_Id AS Equipment_Type_Id`, `VenEquTyp.Equipment_Name AS Name`) so the keys come out as
-equipmentTypeId / name / isProvided, the same names as the upsert input. Without the alias the keys are
-venueEquipmentTypeId / equipmentName / isProvided and the UI maps them. The upsert JSON must use equipmentTypeId and isProvided
-(the proc reads $.equipmentTypeId and $.isProvided).
-The `name` field is display only: if the UI sends the details object back to the upsert, send only equipmentTypeId + isProvided
-(GraphQL rejects unknown fields like name).
+---------------------------------------------------------------
+## Sample
+---------------------------------------------------------------
+query ($request: GetSeatMapDetails!) { getSeatMapDetails(request: $request) { success message data } }
+Variables: { "request": { "seatMapId": 7 } }
 
-=====================================================================
+Version B data:
+{ "seatMapName": "Main Theater", "seatMapDescription": "Ground floor", "maxCapacity": 250,
+  "productionTypeId": 1, "productionTypeName": "Planetarium",
+  "seatMapJson": { "rows": [ { "row": "A", "seats": 10 } ] },
+  "seatMapCategories": [ { "categoryName": "VIP" }, { "categoryName": "General" } ],
+  "isActive": true, "isDefaultSeatMap": false }
+
+---------------------------------------------------------------
 ## Proc problems for the DB team
-=====================================================================
-usp_Upsert_Venue
-1. On CREATE it returns TWO result sets: line ~130 `SELECT @Venue_Id;` (column is literally named "@Venue_Id") and later
-   `SELECT @Venue_Id AS Venue_Id;`. Spring reads the FIRST set, so on create the key is "@Venue_Id" (not venueId) while on update it is
-   venueId. Delete the first `SELECT @Venue_Id;`. Until then, read the value with `row.values().iterator().next()`.
-2. `SELECT Location_Name INTO @Location_Name ...` runs BEFORE the session check, and if no row matches, @Location_Name keeps the value
-   from a previous call on the same pooled connection (wrong default venue name). Move it inside TRY_PROC after validation and
-   `SET @Location_Name = NULL;` before it.
-3. `NULLIF(p_Venue_Id, 0)` is used in the INSERT, but `IF (p_Venue_Id IS NULL)` tests the raw parameter. Sending 0 inserts a new venue
-   but skips seeding equipment and returns Venue_Id 0. Add `SET p_Venue_Id = NULLIF(p_Venue_Id, 0);` at the top. UI should send null, not 0.
-4. Equipment rows are seeded only on CREATE, from client1.Venue_Equipment_Type (all rows, including deleted types: no Delete_Dttm filter).
-   Types added later never get a row for existing venues, and the UPDATE silently skips them. Use INSERT ... ON DUPLICATE KEY UPDATE.
-5. TABLE MISMATCH: upsert and details use client1.Venue_Equipment_Type, but usp_Get_Venue_Equipment_Types (the dropdown list) reads
-   Shared.Venue_Equipment_Type. If those are two different tables the ids will not match. Confirm which one is correct.
-6. ON DUPLICATE KEY UPDATE sets Venue_Capacity = p_Venue_Capacity even when NULL (wipes capacity when the UI omits it); use COALESCE like the name.
-7. No permission check (-3). Testing guard `Function_Type_Id = 16` still in. Open question in the proc comments: store Venue_Name at all (same as Location_Name)?
-   The API keeps venueName optional (defaults to the location name).
-
-usp_Get_Venue_Details
-8. No permission check, no ORDER BY on equipment, and it filters VenEqu.Delete_Dttm but not VenEquTyp.Delete_Dttm (deleted types still show).
+---------------------------------------------------------------
+1. Details selects Seat_Map.Seat_Map_JSON, but usp_Upsert_Seat_Map writes Seat_Map_Diagram_JSON. One of the two fails with
+   "Unknown column" (result -1). Use one column name in both.
+2. Details selects Seat_Map_Category_JSON from Seat_Map, but the upsert stores categories as ROWS in client1.Seat_Map_Category and
+   has no such column. Read categories from Seat_Map_Category instead (e.g. JSON_ARRAYAGG(JSON_OBJECT('categoryName', Category_Name))
+   or a second result set).
+3. Production_Type_Id and Is_Default_Seat_Map are returned, but the upsert has no params to set them.
+4. LEFT JOIN client1.Production_Type, while usp_Get_Location_Productions reads Shared.Production_Type. Confirm which table is right.
+5. Seat_Map_Id / Location_Function_Id are not selected, and there is no permission check (-3).
