@@ -1,132 +1,32 @@
-# usp_Get_Productions_For_Amenity (UPDATED: 3 result sets)  - client / admin, JWT
-
-Proc params: p_Session_Key, p_Location_Function_Id, OUT p_Result_Code
-Result sets
-  set 0: Location_Id, Location_Name, Parent_Location_Id, Position,
-         Production_Id, Production_Name, Production_Description, Duration, Production_Type_Id, Production_Type_Name
-         (one row per production; the amenity's location + its parent locations)
-  set 1: Production_Id, Production_Requirement_Type_Id, Requirement_Name      (only requirements with Is_Required = 1)
-  set 2: Production_Id, Venue_Equipment_Type_Id, Equipment_Name               (only equipment with Is_Required = 1)
-
-The service groups set 0 by location and attaches each production's requirements and equipment (matched on Production_Id).
-Endpoint stays POST /api/v1/productions/amenity-list; GraphQL query getProductionsForAmenity is unchanged.
-
-Only TWO things change from the earlier version: ProductionDao and ProductionService.
-Controller, IProductionService (still List<Map<String, Object>>), GraphQL typeDefs, validator, service.ts and resolver stay as they are.
-
----------------------------------------------------------------
-## 1. ProductionDao (replace the old method)
----------------------------------------------------------------
-```java
-// client1.usp_Get_Productions_For_Amenity   (set 0 = productions, set 1 = requirements, set 2 = equipment)
-public List<List<Map<String, Object>>> getProductionsForAmenity(TicketRequest req) {
-    Map<String, Object> params = new HashMap<>();
-    params.put("p_Session_Key", req.getSessionKey());
-    params.put("p_Location_Function_Id", req.getLocationFunctionId());
-    return executeMultiResultSets("usp_Get_Productions_For_Amenity", params);
-}
-```
-
----------------------------------------------------------------
-## 2. ProductionService (replace the old method)
----------------------------------------------------------------
-```java
 @Override
 @SuppressWarnings("unchecked")
 public List<Map<String, Object>> getProductionsForAmenity(TicketRequest req) {
     log.info("Getting productions for amenity, locationFunctionId: {}", req.getLocationFunctionId());
     List<List<Map<String, Object>>> sets = productionDao.getProductionsForAmenity(req);
-    if (sets.isEmpty()) {
-        return new ArrayList<>();
-    }
 
-    // requirements and equipment per production
-    Map<Object, List<Map<String, Object>>> requirements = groupByProduction(
-            sets.size() > 1 ? sets.get(1) : new ArrayList<>(), "productionRequirementTypeId", "requirementName", "requirementTypeId");
-    Map<Object, List<Map<String, Object>>> equipment = groupByProduction(
-            sets.size() > 2 ? sets.get(2) : new ArrayList<>(), "venueEquipmentTypeId", "equipmentName", "equipmentTypeId");
+    Map<Object, Map<String, Object>> locations = new LinkedHashMap<>();
+    Map<Object, Map<String, Object>> productions = new HashMap<>();
 
-    // productions grouped by location (keeps the proc order: Position, Location_Name)
-    Map<Object, Map<String, Object>> grouped = new LinkedHashMap<>();
     for (Map<String, Object> row : sets.get(0)) {
-        Map<String, Object> location = grouped.computeIfAbsent(row.get("locationId"), id -> {
+        Map<String, Object> location = locations.computeIfAbsent(row.get("locationId"), id -> {
             Map<String, Object> loc = new LinkedHashMap<>();
             loc.put("locationId", id);
             loc.put("locationName", row.get("locationName"));
-            loc.put("productions", new ArrayList<Map<String, Object>>());
+            loc.put("productions", new ArrayList<>());
             return loc;
         });
-
-        Object productionId = row.get("productionId");
-        Map<String, Object> production = new LinkedHashMap<>();
-        production.put("productionId", productionId);
-        production.put("productionName", row.get("productionName"));
-        production.put("productionDescription", row.get("productionDescription"));
-        production.put("duration", row.get("duration"));
-        production.put("productionTypeId", row.get("productionTypeId"));
-        production.put("productionTypeName", row.get("productionTypeName"));
-        production.put("productionRequirements", requirements.getOrDefault(productionId, new ArrayList<>()));
-        production.put("venueEquipment", equipment.getOrDefault(productionId, new ArrayList<>()));
-        ((List<Map<String, Object>>) location.get("productions")).add(production);
+        Map<String, Object> production = new LinkedHashMap<>(row);
+        production.keySet().removeAll(List.of("locationId", "locationName", "parentLocationId", "position"));
+        production.put("productionRequirements", new ArrayList<>());
+        production.put("venueEquipment", new ArrayList<>());
+        ((List<Object>) location.get("productions")).add(production);
+        productions.put(row.get("productionId"), production);
     }
-    return new ArrayList<>(grouped.values());
-}
-
-// rows -> { productionId : [ { <outIdKey>: id, name: name } ] }
-private Map<Object, List<Map<String, Object>>> groupByProduction(List<Map<String, Object>> rows,
-                                                                 String idKey, String nameKey, String outIdKey) {
-    Map<Object, List<Map<String, Object>>> result = new HashMap<>();
-    for (Map<String, Object> r : rows) {
-        Map<String, Object> item = new LinkedHashMap<>();
-        item.put(outIdKey, r.get(idKey));
-        item.put("name", r.get(nameKey));
-        result.computeIfAbsent(r.get("productionId"), k -> new ArrayList<>()).add(item);
+    for (Map<String, Object> r : sets.get(1)) {
+        ((List<Object>) productions.get(r.get("productionId")).get("productionRequirements")).add(r);
     }
-    return result;
+    for (Map<String, Object> r : sets.get(2)) {
+        ((List<Object>) productions.get(r.get("productionId")).get("venueEquipment")).add(r);
+    }
+    return new ArrayList<>(locations.values());
 }
-```
-Imports: java.util.ArrayList, HashMap, LinkedHashMap, List, Map.
-
-Key names assume your executeList turns Location_Id into locationId, Production_Requirement_Type_Id into productionRequirementTypeId,
-Venue_Equipment_Type_Id into venueEquipmentTypeId, etc. If a field comes out null, log one row to see the real key.
-
----------------------------------------------------------------
-## 3. Response (what the UI gets in `data`)
----------------------------------------------------------------
-```json
-[
-  {
-    "locationId": 4,
-    "locationName": "Planetarium",
-    "productions": [
-      {
-        "productionId": 12,
-        "productionName": "Dino Show",
-        "productionDescription": "Show for dinosaurs",
-        "duration": "02:00:00",
-        "productionTypeId": 1,
-        "productionTypeName": "Planetarium",
-        "productionRequirements": [ { "requirementTypeId": 3, "name": "Translation Services" } ],
-        "venueEquipment": [ { "equipmentTypeId": 1, "name": "Accessibility" }, { "equipmentTypeId": 3, "name": "LED Screen" } ]
-      }
-    ]
-  }
-]
-```
-Only REQUIRED requirements/equipment are listed here (the proc filters Is_Required = 1), so there is no isRequired flag.
-The key names (productionRequirements, venueEquipment, requirementTypeId, equipmentTypeId, name) match the production details response.
-
-Sample call (unchanged):
-query ($request: GetProductionsForAmenity!) { getProductionsForAmenity(request: $request) { success message data } }
-Variables: { "request": { "locationFunctionId": 1002 } }
-
----------------------------------------------------------------
-## Proc notes for the DB team
----------------------------------------------------------------
-1. `SELECT LocFun.Location_Id INTO @Location_Id ...` still keeps the OLD @Location_Id when no row matches (pooled connection), so the
-   call can return another location's productions. Add `SET @Location_Id = NULL;` before it and return -4 when it stays NULL.
-2. The 3 SELECTs each repeat the same recursive CTE. Works, but runs the hierarchy walk 3 times; a temp table would run it once.
-3. Set 0 joins client1.Production_Type; usp_Get_Location_Productions joins Shared.Production_Type. Confirm which table is correct.
-4. Sets 1 and 2 read client1.Production_Requirement / client1.Production_Venue_Equipment, but usp_Upsert_Production updates
-   `Production_Requirements` (plural), so the table name in the upsert needs fixing.
-5. No permission check (-3).
