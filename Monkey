@@ -1,30 +1,20 @@
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
-
-
 @Override
 @Transactional
 public Map<String, Object> upsertSeatMap(TicketRequest req) {
     JsonNode json = req.getSeatMapJson();
-    if (json != null && json.isObject()) {
+    if (json != null) {
+        if (req.getSeatMapId() == null && json.hasNonNull("id")) {
+            req.setSeatMapId(json.get("id").asInt());
+        }
         if (json.hasNonNull("name")) {
-            req.setSeatMapName(json.get("name").asText());
+            req.setSeatMapName(json.get("name").asString());
+        }
+        if (json.hasNonNull("description")) {
+            req.setSeatMapDescription(json.get("description").asString());
         }
         req.setMaxCapacity(json.path("seats").size());
-        req.setSeatMapCategories(extractCategories(json.path("categories")));
+        json.path("categories").forEach(c -> ((ObjectNode) c).put("categoryName", c.path("label").asString()));
+        req.setSeatMapCategories(json.path("categories"));
     }
-    log.info("Upserting seat map: {}, maxCapacity: {}", req.getSeatMapName(), req.getMaxCapacity());
-    return seatMapDao.upsertSeatMap(req);
-}
-
-private ArrayNode extractCategories(JsonNode categories) {
-    ArrayNode result = JsonNodeFactory.instance.arrayNode();
-    for (JsonNode c : categories) {
-        ObjectNode item = ((ObjectNode) c).deepCopy();      // keeps id, label, color, prices
-        item.put("categoryName", c.path("label").asText()); // proc reads categoryName
-        result.add(item);
-    }
-    return result;
+    return productionDao.upsertSeatMap(req);
 }
