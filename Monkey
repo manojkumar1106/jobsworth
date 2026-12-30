@@ -1,114 +1,24 @@
-# usp_Get_Seat_Maps_For_Amenity (client / admin, JWT session key)
-
-Proc params: p_Session_Key, p_Location_Function_Id, OUT p_Result_Code
-Returns a LIST (one result set): Seat_Map_Name, Seat_Map_Description, Max_Capacity, Production_Type_Id, Production_Type_Name
-Result codes: 1 ok, -2 session, -4 location function id null / does not exist / not enabled, -1 unhandled.
-Plain list, so the service is a pass-through. Add to the existing seat map classes (SeatMapController, ISeatMapService, SeatMapService, SeatMapDao).
-TicketRequest: no new field (locationFunctionId already exists).
-
----------------------------------------------------------------
-## 1. SeatMapController (add)
----------------------------------------------------------------
-```java
-@Operation(summary = "Get Seat Maps For Amenity")
-@PostMapping("/amenity-list")
-public ApiResponse<List<Map<String, Object>>> getSeatMapsForAmenity(@RequestBody TicketRequest req,
-                                                                   @AuthenticationPrincipal Jwt jwt) {
-    if (jwt != null) {
-        req.setSessionKey(jwt.getClaims().get("origin_jti").toString());
-    }
-    return ApiResponse.success("Seat Maps For Amenity", seatMapService.getSeatMapsForAmenity(req));
-}
-```
-
----------------------------------------------------------------
-## 2. ISeatMapService (add)
----------------------------------------------------------------
-```java
-List<Map<String, Object>> getSeatMapsForAmenity(TicketRequest req);
-```
-
----------------------------------------------------------------
-## 3. SeatMapService (add)
----------------------------------------------------------------
-```java
 @Override
-public List<Map<String, Object>> getSeatMapsForAmenity(TicketRequest req) {
-    log.info("Getting seat maps for amenity, locationFunctionId: {}", req.getLocationFunctionId());
-    return seatMapDao.getSeatMapsForAmenity(req);
-}
-```
-
----------------------------------------------------------------
-## 4. SeatMapDao (add)
----------------------------------------------------------------
-```java
-// client1.usp_Get_Seat_Maps_For_Amenity
-public List<Map<String, Object>> getSeatMapsForAmenity(TicketRequest req) {
-    Map<String, Object> params = new HashMap<>();
-    params.put("p_Session_Key", req.getSessionKey());
-    params.put("p_Location_Function_Id", req.getLocationFunctionId());
-    return executeList("usp_Get_Seat_Maps_For_Amenity", params);
-}
-```
-
----------------------------------------------------------------
-## 5. GraphQL typeDefs (add)
----------------------------------------------------------------
-```ts
-input GetSeatMapsForAmenity {
-  locationFunctionId: Int!
+@Transactional
+public Map<String, Object> upsertSeatMap(TicketRequest req) {
+    JsonNode json = req.getSeatMapJson();
+    if (json != null && json.isObject()) {
+        if (json.hasNonNull("name")) {
+            req.setSeatMapName(json.get("name").asText());
+        }
+        req.setMaxCapacity(json.path("seats").size());
+        req.setSeatMapCategories(extractCategories(json.path("categories")));
+    }
+    log.info("Upserting seat map: {}, maxCapacity: {}", req.getSeatMapName(), req.getMaxCapacity());
+    return seatMapDao.upsertSeatMap(req);
 }
 
-extend type Query {
-  getSeatMapsForAmenity(request: GetSeatMapsForAmenity!): SessionResponse
+private ArrayNode extractCategories(JsonNode categories) {
+    ArrayNode result = JsonNodeFactory.instance.arrayNode();
+    for (JsonNode c : categories) {
+        ObjectNode item = ((ObjectNode) c).deepCopy();      // keeps id, label, color, prices
+        item.put("categoryName", c.path("label").asText()); // proc reads categoryName
+        result.add(item);
+    }
+    return result;
 }
-```
-
----------------------------------------------------------------
-## 6. seatMapValidator.ts (add)
----------------------------------------------------------------
-```ts
-export const getSeatMapsForAmenityRules: Record<string, FieldRule> = {
-  locationFunctionId: requiredInteger,
-};
-```
-
----------------------------------------------------------------
-## 7. seatMapService.ts (add)   (callSeatMapData = same helper as callProductionData, base /api/v1/seat-maps)
----------------------------------------------------------------
-```ts
-export async function getSeatMapsForAmenity(request: any, context: any) {
-  return await callSeatMapData("POST", "/amenity-list", request, context, getSeatMapsForAmenityRules);
-}
-```
-
----------------------------------------------------------------
-## 8. seatMapResolvers.ts (add inside Query, import getSeatMapsForAmenity)
----------------------------------------------------------------
-```ts
-getSeatMapsForAmenity: async (_: any, { request }: any, ctx: any) => {
-  ctx.logger.info("Get Seat Maps For Amenity", { locationFunctionId: request?.locationFunctionId });
-  return await getSeatMapsForAmenity(request, ctx);
-},
-```
-
----------------------------------------------------------------
-## Sample
----------------------------------------------------------------
-query ($request: GetSeatMapsForAmenity!) { getSeatMapsForAmenity(request: $request) { success message data } }
-Variables: { "request": { "locationFunctionId": 1002 } }
-data: [ { "seatMapName": "Main Theater", "seatMapDescription": "Ground floor", "maxCapacity": 250,
-          "productionTypeId": 1, "productionTypeName": "Planetarium" } ]
-
----------------------------------------------------------------
-## Proc problems for the DB team
----------------------------------------------------------------
-1. IMPORTANT: Seat_Map_Id is NOT selected. The UI gets names but cannot tell which seat map the user picked, so it cannot
-   call getSeatMapDetails or save the choice. Add `SeaMap.Seat_Map_Id` to the SELECT.
-2. Only seat maps whose Location_Function belongs to the amenity's own location are returned (`Loc.Location_Id = @Location_Id`).
-   Unlike usp_Get_Productions_For_Amenity, parent locations are not walked. The param comment in the proc asks whether the
-   id should be "for the amenity"; confirm the intended rule.
-3. `SELECT Location_Id INTO @Location_Id` runs before the session check. Move it inside TRY_PROC after validation.
-4. Is_Default_Seat_Map is not returned (the UI cannot pre-select the default). No ORDER BY, no permission check (-3).
-5. LEFT JOIN client1.Production_Type, while usp_Get_Location_Productions reads Shared.Production_Type. Confirm which is correct.
