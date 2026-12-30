@@ -1,20 +1,18 @@
+private static final JsonMapper MAPPER = JsonMapper.builder().build();   // class field, import tools.jackson.databind.json.JsonMapper
+
 @Override
-@Transactional
-public Map<String, Object> upsertSeatMap(TicketRequest req) {
-    JsonNode json = req.getSeatMapJson();
-    if (json != null) {
-        if (req.getSeatMapId() == null && json.hasNonNull("id")) {
-            req.setSeatMapId(json.get("id").asInt());
-        }
-        if (json.hasNonNull("name")) {
-            req.setSeatMapName(json.get("name").asString());
-        }
-        if (json.hasNonNull("description")) {
-            req.setSeatMapDescription(json.get("description").asString());
-        }
-        req.setMaxCapacity(json.path("seats").size());
-        json.path("categories").forEach(c -> ((ObjectNode) c).put("categoryName", c.path("label").asString()));
-        req.setSeatMapCategories(json.path("categories"));
+public Map<String, Object> getSeatMapDetails(TicketRequest req) {
+    log.info("Getting seat map details for seatMapId: {}", req.getSeatMapId());
+    Map<String, Object> row = productionDao.getSeatMapDetails(req);
+    if (row == null) {
+        return null;
     }
-    return productionDao.upsertSeatMap(req);
+    Map<String, Object> result = new LinkedHashMap<>(row);
+    result.put("seatMapCategories", result.remove("seatMapCategoryJson"));
+    for (String key : List.of("seatMapJson", "seatMapCategories")) {
+        if (result.get(key) instanceof String s) {
+            result.put(key, MAPPER.readTree(s));
+        }
+    }
+    return result;
 }
